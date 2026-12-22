@@ -10,6 +10,7 @@ from transformers import PreTrainedTokenizer
 
 from mflux.models.common.compute_precision import ComputePrecision
 from mflux.models.common.lora.mapping.lora_saver import LoRASaver
+from mflux.models.common.quantization.low_bit import StoredQuantization
 from mflux.models.common.weights.loading.weight_definition import ComponentDefinition
 from mflux.utils.version_util import VersionUtil
 
@@ -97,6 +98,7 @@ class ModelSaver:
             # Only float tensors: packed quantized weights are integers.
             weights = {k: v.astype(dtype) if mx.issubdtype(v.dtype, mx.floating) else v for k, v in weights.items()}
         shards = ModelSaver._split_weights(weights)
+        level = StoredQuantization.write(bits, model)
 
         # Build weight_map for index.json (maps each weight key to its shard file)
         weight_map = {}
@@ -107,7 +109,7 @@ class ModelSaver:
                 str(path / shard_filename),
                 shard,
                 {
-                    "quantization_level": str(bits),
+                    "quantization_level": level,
                     "mflux_version": VersionUtil.get_mflux_version(),
                 },
             )
@@ -119,7 +121,7 @@ class ModelSaver:
         # This ensures the saved model works even if custom metadata is stripped
         index_data = {
             "metadata": {
-                "quantization_level": str(bits),
+                "quantization_level": level,
                 "mflux_version": VersionUtil.get_mflux_version(),
             },
             "weight_map": weight_map,

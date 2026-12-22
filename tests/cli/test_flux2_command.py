@@ -73,6 +73,7 @@ def full_argv(tmp_path, ref_png, lora_file):
         "--lora", str(lora_file), "0.5",
         "--no-bake-lora",
         "-q", "8",
+        "--quantize-method", "clip",
         "--compute-precision", "float16",
         "--small-text-encoder",
         "--vae-full-precision",
@@ -121,6 +122,7 @@ def expected_init_kwargs(lora_file):
     return {
         "model_config": AVAILABLE_MODELS["flux2-klein-base-4b"],
         "quantize": 8,
+        "quantize_method": "clip",
         "model_path": None,
         "compute_precision": mx.float16,
         "small_text_encoder": True,
@@ -154,6 +156,7 @@ def test_main_runs_the_default_flags(monkeypatch, tmp_path):
     assert model.init_kwargs["model_config"] is AVAILABLE_MODELS["flux2-klein-4b"]
     assert model.bound_init() | {"model_config": None} == {
         "quantize": None,
+        "quantize_method": None,
         "model_path": None,
         "lora_paths": None,
         "lora_scales": None,

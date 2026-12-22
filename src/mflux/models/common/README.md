@@ -63,6 +63,46 @@ image.save("dog.png")
 ```
 </details>
 
+### Better 3-bit quantization
+
+`--quantize-method` changes how `-q N` quantizes the transformer. It is off by default, and works on `mflux-generate-flux2`, `mflux-generate-flux2-edit` and `mflux-save` with a FLUX.2 model.
+
+- `rotate` rotates the weights before it quantizes them, and searches the scale of each weight group. The layer applies the same rotation to its input. A layer whose input width is not a multiple of 256 gets `clip`.
+- `clip` only searches the scale of each weight group. The file is an ordinary quantized model that any mflux version loads.
+
+```sh
+mflux-save --model flux2-klein-4b -q 3 --quantize-method rotate --path ./klein-4b-q3-rotate
+mflux-generate-flux2 --model ./klein-4b-q3-rotate --base-model flux2-klein-4b --prompt "A red fox in frosty grass"
+```
+
+Measured on FLUX.2 klein 4B (Apple M4, 1024×1024, 4 steps, one seed, 4 prompts, text encoder in bf16). The output error is the relative error of the first step against bf16. PSNR compares the images with the bf16 images:
+
+| transformer | weights | s/step | output error | PSNR |
+|---|---:|---:|---:|---:|
+| `-q 3` | 1.70 GB | 11.20 | 0.449 | 14.9 dB |
+| `-q 3 --quantize-method clip` | 1.70 GB | 11.19 | 0.445 | 15.2 dB |
+| `-q 3 --quantize-method rotate` | 1.70 GB | 11.35 | 0.343 | 16.0 dB |
+| `-q 4` | 2.18 GB | 11.19 | 0.216 | 19.5 dB |
+
+If `-q 4` fits in memory, use it: it is closer to bf16 than any 3-bit method.
+
+- The search takes about 40 seconds each time klein 4B loads. Save the model with `mflux-save` to do it once.
+- It needs the upstream weights, so it never uses the `mflux-community` repos. It has no effect on a model that is already quantized.
+- An mflux version without this option cannot load a `rotate` model, and stops with an error.
+- LoRAs work with both methods. Without the unquantized weights (a saved model), a baked LoRA turns its layers into ordinary 8-bit layers, as for any 3-bit model.
+
+<details>
+<summary>Python API</summary>
+
+```python
+from mflux.models.flux2 import Flux2Klein
+
+model = Flux2Klein(quantize=3, quantize_method="rotate")
+image = model.generate_image(seed=42, prompt="A red fox in frosty grass", num_inference_steps=4)
+image.save("fox.png")
+```
+</details>
+
 ### Saving a quantized model
 
 ```sh
@@ -136,7 +176,7 @@ mflux-save --model z-image-turbo --quantize 8 --hf-symlink me
 # Saved model: /Volumes/T7/mflux-models/Z-Image-Turbo-mflux-q8
 ```
 
-The name is `<repo name>-mflux-<q3|q4|q5|q6|q8|bf16|fp8>`, with the repo name in its own case. `bf16` and `fp8` mark a save without `--quantize`. A save with LoRAs adds `-lora01`, `-lora02` and so on. If the folder exists, the command stops before it loads weights. `--path` always wins over `MFLUX_MODELS_DIR`. The folder in `MFLUX_MODELS_DIR` must exist.
+The name is `<repo name>-mflux-<q3|q4|q5|q6|q8|bf16|fp8>`, with the repo name in its own case. `bf16` and `fp8` mark a save without `--quantize`. A save with `--quantize-method` adds `-clip` or `-rotate`. A save with LoRAs adds `-lora01`, `-lora02` and so on. If the folder exists, the command stops before it loads weights. `--path` always wins over `MFLUX_MODELS_DIR`. The folder in `MFLUX_MODELS_DIR` must exist.
 
 #### mflux_model.json
 

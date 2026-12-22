@@ -4,6 +4,7 @@ from mflux.callbacks.callback_registry import CallbackRegistry
 from mflux.models.common.compute_precision import ComputePrecision
 from mflux.models.common.config import ModelConfig
 from mflux.models.common.lora.mapping.lora_loader import LoRALoader
+from mflux.models.common.quantization.low_bit import LowBitQuantizer
 from mflux.models.common.resolution.prequantized_resolution import PrequantizedResolution
 from mflux.models.common.tokenizer import TokenizerLoader
 from mflux.models.common.vae.block_decoder import VAEBlockDecoder
@@ -47,7 +48,9 @@ class Flux2Initializer:
         compute_precision: mx.Dtype | None = None,
         small_text_encoder: bool = False,
         small_decoder: bool = False,
+        quantize_method: str | None = None,
     ) -> None:
+        LowBitQuantizer.validate(quantize_method, quantize)
         if small_text_encoder:
             Flux2Initializer.validate_small_text_encoder(model_config)
         precision = ComputePrecision(compute_precision)
@@ -58,6 +61,7 @@ class Flux2Initializer:
             quantize,
             has_loras=bool(lora_paths),
             bake_lora=bake_lora,
+            quantize_method=quantize_method,
             **PrequantizedResolution.layout(definition),
         )
         Flux2Initializer._init_config(model, model_config)
@@ -68,6 +72,7 @@ class Flux2Initializer:
             weights = Flux2Initializer._load_weights(path)
         Flux2Initializer._init_tokenizers(model, path)
         Flux2Initializer._init_models(model)
+        model.quantize_method = LowBitQuantizer.applicable(quantize_method, weights)
         Flux2Initializer._apply_weights(model, weights, quantize)
         if small_text_encoder:
             model.text_encoder = Flux2Initializer.load_small_text_encoder(model_config, bits=model.bits)
@@ -75,6 +80,9 @@ class Flux2Initializer:
         if small_decoder:
             model.vae = Flux2SmallDecoderLoader.with_small_decoder(model.vae, bits=model.bits)
         Flux2Initializer._apply_lora(model, lora_paths, lora_scales, bake_lora, weights)
+        if model.quantize_method is not None:
+            del weights
+            LowBitQuantizer.evaluate(model.transformer)
         model.compute_precision = precision
         if compute_precision is not None:
             # Last, so it casts the final parameters, whatever quantization and LoRA produced.
@@ -147,6 +155,7 @@ class Flux2Initializer:
             if model.small_text_encoder
             else Flux2KleinWeightDefinition,
             models=Flux2Initializer._weighted_models(model),
+            quantize_methods=None if model.quantize_method is None else {"transformer": model.quantize_method},
         )
 
     @staticmethod

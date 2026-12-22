@@ -6,6 +6,7 @@ import mlx.nn as nn
 
 from mflux.models.common.lora.layer.fused_linear_lora_layer import FusedLoRALinear
 from mflux.models.common.lora.layer.linear_lora_layer import LoRALinear
+from mflux.models.common.quantization.low_bit import RotatedQuantizedLinear
 from mflux.models.common.training.lora.path_util import (
     expand_module_paths_from_targets,
     get_at_path,
@@ -28,7 +29,7 @@ def inject_lora_targets(transformer: Any, targets: list[LoraTargetSpec]) -> None
             if any(getattr(lora, "_mflux_lora_role", None) == "train" for lora in current.loras):
                 continue
 
-        if isinstance(current, (nn.Linear, nn.QuantizedLinear)):
+        if isinstance(current, (nn.Linear, nn.QuantizedLinear, RotatedQuantizedLinear)):
             wrapped = LoRALinear.from_linear(current, r=rank, scale=scale)
             wrapped._mflux_lora_role = "train"
             set_at_path(transformer, module_path, wrapped)
@@ -46,5 +47,5 @@ def inject_lora_targets(transformer: Any, targets: list[LoraTargetSpec]) -> None
             set_at_path(transformer, module_path, fused)
         else:
             raise TypeError(
-                f"LoRA target '{module_path}' must resolve to nn.Linear or nn.QuantizedLinear, got {type(current)}"
+                f"LoRA target '{module_path}' must resolve to a dense or quantized Linear, got {type(current)}"
             )

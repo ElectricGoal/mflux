@@ -1,6 +1,8 @@
 import mlx.core as mx
 from mlx import nn
 
+from mflux.models.common.quantization.low_bit import RotatedQuantizedLinear
+
 
 def is_fp8_linear(linear) -> bool:
     # fp8 layers (e.g. Ideogram 4's Fp8Linear) store raw uint8 codes in .weight plus a
@@ -20,8 +22,8 @@ def dense_weight(linear, dtype: mx.Dtype | None = None) -> mx.array:
     """The base layer's weight as real numbers, whatever it is stored as.
 
     Adapter deltas are computed against, and folded into, the actual weight values, so
-    quantized and fp8 bases have to be decoded first. DoRA in particular is a non-linear
-    function of the base weight, and would otherwise take a norm over packed codes.
+    quantized and fp8 bases have to be decoded first (a rotated base in its input basis).
+    DoRA in particular is a non-linear function of the base weight, and would otherwise take a norm over packed codes.
     dtype, when given, is the precision a quantized weight is decoded in; by default MLX
     infers it from the scales and biases.
     """
@@ -35,6 +37,8 @@ def dense_weight(linear, dtype: mx.Dtype | None = None) -> mx.array:
             mode=linear.mode,
             dtype=dtype,
         )
+    if isinstance(linear, RotatedQuantizedLinear):
+        return linear.dense_weight(dtype=dtype)
     if is_fp8_linear(linear):
         return mx.from_fp8(linear.weight, dtype=mx.float32) * linear.weight_scale[:, None]
     return linear.weight
