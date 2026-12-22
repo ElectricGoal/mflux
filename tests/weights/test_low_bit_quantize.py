@@ -36,7 +36,7 @@ OUT, IN, GROUP = 128, 512, 64
 METHODS = LowBitQuantizer.METHODS
 
 
-class Tiny(nn.Module):
+class Block(nn.Module):
     # wide can be rotated, narrow (128 inputs) cannot, and embed is not a Linear.
     def __init__(self):
         super().__init__()
@@ -47,6 +47,21 @@ class Tiny(nn.Module):
 
     def __call__(self, x: mx.array) -> mx.array:
         return self.norm(self.narrow[0](nn.gelu(self.wide(x))) + self.embed(mx.array([3])))
+
+
+class Tiny(nn.Module):
+    # One block in a list, as a transformer has them, and a head outside the list, which a method keeps at 8 bits.
+    def __init__(self):
+        super().__init__()
+        self.blocks = [Block()]
+        self.head = nn.Linear(128, 128, bias=False)
+
+    wide = property(lambda self: self.blocks[0].wide)
+    narrow = property(lambda self: self.blocks[0].narrow)
+    embed = property(lambda self: self.blocks[0].embed)
+
+    def __call__(self, x: mx.array) -> mx.array:
+        return self.head(self.blocks[0](x))
 
 
 class TinyDefinition:
@@ -194,6 +209,9 @@ def test_a_method_touches_only_its_component_and_only_linears(method, wide):
     assert type(model.narrow[0]) is nn.QuantizedLinear and model.narrow[0].quantize_method == "clip"
     assert not mx.array_equal(model.narrow[0].scales, stock.narrow[0].scales)
     assert _same_parameters(model.embed, stock.embed)
+    # Outside the block list: 8 bits, as mx.quantize makes them. Without a method it has the bits of the run.
+    assert type(model.head) is nn.QuantizedLinear and (model.head.bits, stock.head.bits) == (8, 3)
+    assert not hasattr(model.head, "quantize_method")
     assert _same_parameters(other, stock_other)
 
 
@@ -201,7 +219,7 @@ def test_a_predicate_keeps_its_own_layout_under_a_method():
     model = Tiny()
     LowBitQuantizer.quantize(
         model,
-        lambda path, module: {"bits": 8, "group_size": 32} if path == "narrow.0" else path == "wide",
+        lambda path, module: {"bits": 8, "group_size": 32} if path == "blocks.0.narrow.0" else path == "blocks.0.wide",
         group_size=64,
         bits=3,
         method="rotate",
@@ -269,7 +287,8 @@ def test_a_rotated_file_never_loads_as_a_plain_layer():
 def test_an_incomplete_rotated_layer_is_refused(dropped):
     model = _applied({"transformer": _tiny_weights()}, 3, {"transformer": "rotate"})["transformer"]
     weights = model.parameters()
-    weights["wide"] = {k: v for k, v in weights["wide"].items() if k != dropped}
+    block = weights["blocks"][0]
+    block["wide"] = {k: v for k, v in block["wide"].items() if k != dropped}
     with pytest.raises(ValueError, match=f"wide in the checkpoint has no {dropped}"):
         _applied({"transformer": weights}, None, stored=3)
 
@@ -277,8 +296,8 @@ def test_an_incomplete_rotated_layer_is_refused(dropped):
 def test_a_rotated_layer_the_model_has_no_linear_for_is_refused():
     model = _applied({"transformer": _tiny_weights()}, 3, {"transformer": "rotate"})["transformer"]
     weights = model.parameters()
-    weights["gone"] = weights.pop("wide")
-    with pytest.raises(ValueError, match="rotated layer at gone"):
+    weights["blocks"][0]["gone"] = weights["blocks"][0].pop("wide")
+    with pytest.raises(ValueError, match="rotated layer at blocks.0.gone"):
         _applied({"transformer": weights}, None, stored=3)
 
 

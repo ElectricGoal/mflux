@@ -54,7 +54,8 @@ All quantization goes through `nn.quantize(model, class_predicate=..., bits=...,
 - The initializer must drop the loaded weights and then call `LowBitQuantizer.evaluate(transformer)`. Without that call, a compiled denoiser runs the search again on every step.
 - A rotated layer saves `weight`, `rotated_scales`, `rotated_biases` and `hadamard_signs`. `WeightApplier._restore_rotated_layers` builds the layer from them and raises if a part is missing.
 - `RotatedQuantizedLinear` is not an `nn.QuantizedLinear`. Code that decodes a base weight must use `dense_weight()` (`models/common/lora/layer/dense_weight.py`), which returns it in the input basis.
-- A `clip` file is an ordinary quantized file. Any mflux version loads it.
+- Under a method, a layer whose path has no list index (`LowBitQuantizer.feeds_every_block`: embedders, shared modulation, output layers) is quantized by `mx.quantize` at 8 bits. Every block depends on these layers. On FLUX.2 klein 4B at 3 bits this lowers the output error as much as the rotation does, for 7% more memory. A model that keeps its blocks outside lists needs its own rule.
+- A `clip` file is an ordinary quantized file with mixed bit widths. The loader reads each layer's width from its shapes.
 - Do not judge a method by weight error alone. The least-squares scale has the smallest weight error, but it shrinks each layer by about 3% at 3 bits. On FLUX.2 klein 4B that made the first-step output error of `clip` larger than that of plain `-q 3` (0.494 against 0.449) and the images pale. The stored scale removes the shrinkage.
 
 ## 3. Resolution of stored versus requested bits

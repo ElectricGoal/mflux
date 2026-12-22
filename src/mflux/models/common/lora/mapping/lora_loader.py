@@ -6,6 +6,7 @@ from pathlib import Path
 
 import mlx.core as mx
 import mlx.nn as nn
+from mlx.utils import tree_flatten
 
 from mflux.models.common.lora.layer.fused_linear_lora_layer import FusedLoRALinear
 from mflux.models.common.lora.layer.linear_lokr_layer import LoKrLinear
@@ -76,6 +77,11 @@ class LoRALoader:
             print("Baking LoRA weights into the base model for faster inference...")
             kept: list[float] = []
             LoRASaver.bake_and_strip_lora(transformer, dense_weights=dense_weights, kept=kept)
+            # One layer at a time first: all at once would run every pending quantization search together,
+            # which took FLUX.2 klein 4B past 16 GB with --quantize-method. Each search leaves its buffers in the cache.
+            for _, layer in tree_flatten(transformer.leaf_modules(), is_leaf=nn.Module.is_module):
+                mx.eval(layer.parameters())
+                mx.clear_cache()
             mx.eval(transformer.parameters())
             print("✅ LoRA weights baked successfully")
             if kept and kept[0] < LoRALoader.BAKE_WARNING_SHARE:

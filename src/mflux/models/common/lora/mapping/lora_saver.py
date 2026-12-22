@@ -223,6 +223,7 @@ class LoRASaver:
             if method is not None:
                 folded = LowBitQuantizer.quantize_linear(merged, bias, method, dtype=scales_dtype, **layout)
                 mx.eval(folded.parameters())
+                mx.clear_cache()
                 return folded
             folded = LoRASaver._quantize_dense(merged, bias, **layout)
         except Exception as e:

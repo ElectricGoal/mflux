@@ -68,23 +68,25 @@ image.save("dog.png")
 `--quantize-method` changes how `-q N` quantizes the transformer. It is off by default, and works on `mflux-generate-flux2`, `mflux-generate-flux2-edit` and `mflux-save` with a FLUX.2 model.
 
 - `rotate` rotates the weights before it quantizes them, and searches the scale of each weight group. The layer applies the same rotation to its input. A layer whose input width is not a multiple of 256 gets `clip`.
-- `clip` only searches the scale of each weight group. The file is an ordinary quantized model that any mflux version loads.
+- `clip` only searches the scale of each weight group. It has no cost per step, and the file is an ordinary quantized model with ordinary layers.
+- Both keep the few layers outside the transformer blocks (the embedders, the shared modulation, the output layers) at 8 bits. Every block depends on them. On klein 4B they are 5% of the weights, so a 3-bit transformer grows by 0.12 GB (7%).
 
 ```sh
 mflux-save --model flux2-klein-4b -q 3 --quantize-method rotate --path ./klein-4b-q3-rotate
 mflux-generate-flux2 --model ./klein-4b-q3-rotate --base-model flux2-klein-4b --prompt "A red fox in frosty grass"
 ```
 
-Measured on FLUX.2 klein 4B (Apple M4, 1024×1024, 4 steps, one seed, 4 prompts, text encoder in bf16). The output error is the relative error of the first step against bf16. PSNR compares the images with the bf16 images:
+Measured on FLUX.2 klein 4B (Apple M4, 512×512, 4 steps, 8 prompts × 2 seeds, text encoder and VAE in bf16). The output error is the relative error of the transformer output against bf16 on the same inputs, as a mean over the 4 steps. PSNR compares the images with the bf16 images:
 
 | transformer | weights | s/step | output error | PSNR |
 |---|---:|---:|---:|---:|
-| `-q 3` | 1.70 GB | 11.20 | 0.449 | 14.9 dB |
-| `-q 3 --quantize-method clip` | 1.70 GB | 11.19 | 0.445 | 15.2 dB |
-| `-q 3 --quantize-method rotate` | 1.70 GB | 11.35 | 0.343 | 16.0 dB |
-| `-q 4` | 2.18 GB | 11.19 | 0.216 | 19.5 dB |
+| `-q 3` | 1.70 GB | 3.31 | 0.423 | 15.2 dB |
+| `-q 3 --quantize-method clip` | 1.82 GB | 3.31 | 0.324 | 16.9 dB |
+| `-q 3 --quantize-method rotate` | 1.82 GB | 3.36 | 0.308 | 16.9 dB |
+| `-q 4` | 2.18 GB | 3.31 | 0.212 | 19.8 dB |
+| `-q 4 --quantize-method rotate` | 2.28 GB | 3.36 | 0.172 | 20.0 dB |
 
-If `-q 4` fits in memory, use it: it is closer to bf16 than any 3-bit method.
+Both methods had a lower output error than `-q 3` on all 16 samples, and a higher PSNR on 14 of them. If `-q 4` fits in memory, use it: it is closer to bf16 than any 3-bit method. At 4 bits `rotate` lowers the output error too, but the images were not measurably closer.
 
 - The search takes about 40 seconds each time klein 4B loads. Save the model with `mflux-save` to do it once.
 - It needs the upstream weights, so it never uses the `mflux-community` repos. It has no effect on a model that is already quantized.

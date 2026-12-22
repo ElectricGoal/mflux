@@ -95,6 +95,15 @@ class LowBitQuantizer:
     _STARTS = tuple(product((1.0, 0.85, 0.7, 0.55), repeat=2))
     _REFINE_STEPS = 3
     _CHUNK_ELEMENTS = 1 << 22
+    PROTECTED_BITS = 8
+
+    @staticmethod
+    def feeds_every_block(path: str) -> bool:
+        # A layer outside the block lists: an embedder, the shared modulation, the output head. It runs once and every
+        # block depends on it, so its error is not averaged over the depth of the model. On FLUX.2 klein 4B at 3 bits,
+        # 8 bits for these layers cost 7% more memory and lower the output error as much as the rotation does.
+        # shortcut: a model that keeps its blocks outside lists would get 8 bits everywhere, give it its own rule then.
+        return not any(part.isdigit() for part in path.split("."))
 
     @staticmethod
     def validate(method: str | None, bits: int | None) -> None:
@@ -130,6 +139,9 @@ class LowBitQuantizer:
             if not chosen:
                 return module
             layout = {"group_size": group_size, "bits": bits} | (chosen if isinstance(chosen, dict) else {})
+            if LowBitQuantizer.feeds_every_block(path):
+                layout["bits"] = max(layout["bits"], LowBitQuantizer.PROTECTED_BITS)
+                return module.to_quantized(**layout)
             return LowBitQuantizer.quantize_layer(module, method=method, **layout)
 
         leaves = tree_map_with_path(convert, model.leaf_modules(), is_leaf=nn.Module.is_module)
@@ -177,7 +189,8 @@ class LowBitQuantizer:
         layers = tree_flatten(model.leaf_modules(), is_leaf=nn.Module.is_module)
         for _, layer in tqdm(layers, desc="Quantizing", unit="layer"):
             mx.eval(layer.parameters())
-        mx.clear_cache()
+            # The search of one layer leaves about 6 GB of freed buffers in MLX's cache.
+            mx.clear_cache()
 
     @staticmethod
     def search(weight: mx.array, group_size: int, bits: int, dtype: mx.Dtype) -> tuple[mx.array, mx.array, mx.array]:

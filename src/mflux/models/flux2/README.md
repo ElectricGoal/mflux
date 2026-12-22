@@ -112,7 +112,7 @@ KV caching speeds up later denoising steps by reusing reference-image attention 
 > Note: FLUX.2-klein-4B requires downloading the `black-forest-labs/FLUX.2-klein-4B` model weights (~15GB), FLUX.2-klein-9B requires `black-forest-labs/FLUX.2-klein-9B` model weights (~32GB), and FLUX.2-klein-9b-kv requires `black-forest-labs/FLUX.2-klein-9b-kv` model weights. Use quantization for smaller sizes.
 
 ## Better 3-bit quantization
-`-q 3 --quantize-method rotate` gives images closer to the unquantized model than plain `-q 3`, at the same size. See [Better 3-bit quantization](../common/README.md#better-3-bit-quantization) for the measurements and for how to save the result.
+`-q 3 --quantize-method rotate` gives images closer to the unquantized model than plain `-q 3`, for 7% more memory. See [Better 3-bit quantization](../common/README.md#better-3-bit-quantization) for the measurements and for how to save the result.
 
 ## Small text encoder (experimental)
 `--small-text-encoder` replaces klein-4B's Qwen3-4B text encoder with `Qwen/Qwen3-0.6B` plus a 220M adapter (`AiArtLab/qwen3-0.6b-4b-adapter`) that maps its hidden states into klein's 7680-dim conditioning space. The transformer, VAE and tokenizer stay klein's, so the klein `text_encoder` weights are never downloaded.
