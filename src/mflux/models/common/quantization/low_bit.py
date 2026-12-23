@@ -7,6 +7,8 @@ from mlx import nn
 from mlx.utils import tree_flatten, tree_map_with_path
 from tqdm import tqdm
 
+from mflux.models.common.quantization.low_bit_search_kernel import LowBitSearchKernel
+
 if TYPE_CHECKING:
     from mflux.models.common.weights.loading.loaded_weights import LoadedWeights
 
@@ -189,12 +191,14 @@ class LowBitQuantizer:
         layers = tree_flatten(model.leaf_modules(), is_leaf=nn.Module.is_module)
         for _, layer in tqdm(layers, desc="Quantizing", unit="layer"):
             mx.eval(layer.parameters())
-            # The search of one layer leaves about 6 GB of freed buffers in MLX's cache.
+            # The search of one layer leaves its source and float32 copies in MLX's cache, about 1 GB for the widest.
             mx.clear_cache()
 
     @staticmethod
     def search(weight: mx.array, group_size: int, bits: int, dtype: mx.Dtype) -> tuple[mx.array, mx.array, mx.array]:
         # The packed codes, scales and biases of mx.quantize, with scales and biases in dtype.
+        if LowBitSearchKernel.supports(group_size):
+            return LowBitSearchKernel.search(weight, group_size, bits, dtype)
         rows = max(1, LowBitQuantizer._CHUNK_ELEMENTS // weight.shape[1])
         parts = []
         for start in range(0, weight.shape[0], rows):
@@ -236,6 +240,7 @@ class LowBitQuantizer:
     def _search_groups(
         weight: mx.array, scales: mx.array, biases: mx.array, group_size: int, bits: int
     ) -> tuple[mx.array, mx.array, mx.array, mx.array]:
+        # The reference that LowBitSearchKernel reproduces bit for bit, and the path for a machine without Metal.
         # Two grids for each group: the scales and biases to round to, then those to store and decode with.
         # scales and biases come from mx.quantize and stay for a group that the search does not improve.
         levels = (1 << bits) - 1

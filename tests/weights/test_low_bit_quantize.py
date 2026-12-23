@@ -17,6 +17,7 @@ from mflux.models.common.lora.layer.linear_lokr_layer import LoKrLinear
 from mflux.models.common.lora.layer.linear_lora_layer import LoRALinear
 from mflux.models.common.lora.mapping.lora_saver import LoRASaver
 from mflux.models.common.quantization.low_bit import LowBitQuantizer, RotatedQuantizedLinear, StoredQuantization
+from mflux.models.common.quantization.low_bit_search_kernel import LowBitSearchKernel
 from mflux.models.common.resolution.prequantized_resolution import PrequantizedResolution
 from mflux.models.common.training.lora.target_injector import inject_lora_targets
 from mflux.models.common.training.state.training_spec import LoraTargetSpec
@@ -168,6 +169,25 @@ def test_constant_groups_stay_exact():
     weight = mx.broadcast_to(mx.array([0.0, 0.5, -2.0, 0.25])[:, None], (4, IN))
     layer = LowBitQuantizer.quantize_linear(weight, None, "clip", group_size=GROUP, bits=3, dtype=mx.bfloat16)
     assert mx.allclose(_decoded(layer), weight)
+
+
+@pytest.mark.skipif(not LowBitSearchKernel.supports(GROUP), reason="the kernel needs Metal")
+@pytest.mark.parametrize("dtype", [mx.bfloat16, mx.float16, mx.float32])
+@pytest.mark.parametrize("group_size", [32, 64])
+@pytest.mark.parametrize("bits", [2, 3, 4, 5, 6, 8])
+def test_the_metal_search_gives_the_same_bits_as_the_reference(monkeypatch, bits, group_size, dtype):
+    # Not only close: a stored model must not depend on which of the two made it.
+    weight = _weight(dtype=mx.float32)
+    weight[0] = 0.0
+    weight[1] = -0.3
+    weight[2] *= 1e-6
+    weight = weight.astype(dtype)
+    found = LowBitQuantizer.search(weight, group_size, bits, dtype)
+    monkeypatch.setattr(LowBitSearchKernel, "supports", lambda group_size: False)
+    reference = LowBitQuantizer.search(weight, group_size, bits, dtype)
+    for part, expected in zip(found, reference, strict=True):
+        assert (part.shape, part.dtype) == (expected.shape, expected.dtype)
+        assert mx.array_equal(part, expected)
 
 
 def test_scales_keep_the_weight_dtype_so_activations_are_not_promoted():
