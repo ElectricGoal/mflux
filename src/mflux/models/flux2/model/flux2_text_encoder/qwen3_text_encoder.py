@@ -10,6 +10,8 @@ from mflux.models.flux2.model.flux2_text_encoder.qwen3_text_rotary_embedding imp
 
 class Qwen3TextEncoder(nn.Module):
     # linear_class builds every projection in the decoder layers. Ideogram 4 passes Fp8Linear.
+    # With evaluate_layers, get_prompt_embeds evaluates one layer at a time and reads the weights of the next layer
+    # meanwhile. As one lazy graph, the activations of the whole encoder take about 1 GB. Layer by layer, a quarter.
     def __init__(
         self,
         vocab_size: int = 151936,
@@ -27,8 +29,10 @@ class Qwen3TextEncoder(nn.Module):
         attention_scaling: float = 1.0,
         layer_shapes: list[dict[str, int]] | None = None,
         linear_class: Callable[..., nn.Module] = nn.Linear,
+        evaluate_layers: bool = False,
     ):
         super().__init__()
+        self.evaluate_layers = evaluate_layers
         self.vocab_size = vocab_size
         self.hidden_size = hidden_size
         self.num_hidden_layers = num_hidden_layers
@@ -137,6 +141,12 @@ class Qwen3TextEncoder(nn.Module):
         )
         if hidden_states_list is None:
             raise RuntimeError("Hidden states not available for prompt embedding.")
+        if self.evaluate_layers:
+            layers = self.layers[: max(hidden_state_layers)]
+            for index, hidden_states in enumerate(hidden_states_list[: len(layers) + 1]):
+                mx.async_eval(hidden_states)
+                mx.async_eval([layer.parameters() for layer in layers[index : index + 1]])
+                mx.eval(hidden_states)
         stacked = mx.stack([hidden_states_list[i] for i in hidden_state_layers], axis=1)
         batch_size, num_layers, seq_len, hidden_dim = stacked.shape
         if interleave_layers:

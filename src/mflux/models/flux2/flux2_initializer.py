@@ -1,3 +1,5 @@
+from concurrent.futures import Future, ThreadPoolExecutor
+
 import mlx.core as mx
 
 from mflux.callbacks.callback_registry import CallbackRegistry
@@ -11,6 +13,7 @@ from mflux.models.common.vae.block_decoder import VAEBlockDecoder
 from mflux.models.common.weights.loading.loaded_weights import LoadedWeights
 from mflux.models.common.weights.loading.weight_applier import WeightApplier
 from mflux.models.common.weights.loading.weight_loader import WeightLoader
+from mflux.models.flux2.model.flux2_text_encoder.prompt_encoder import Flux2PromptEncoder
 from mflux.models.flux2.model.flux2_text_encoder.pruned_text_encoder import (
     SUPPORTED_JOINT_ATTENTION_DIM as PRUNED_JOINT_ATTENTION_DIM,
     Flux2PrunedTextEncoder,
@@ -70,23 +73,25 @@ class Flux2Initializer:
             weights = Flux2Initializer._load_weights_without_text_encoder(path)
         else:
             weights = Flux2Initializer._load_weights(path)
-        Flux2Initializer._init_tokenizers(model, path)
-        Flux2Initializer._init_models(model)
-        model.quantize_method = LowBitQuantizer.applicable(quantize_method, weights)
-        Flux2Initializer._apply_weights(model, weights, quantize)
-        if small_text_encoder:
-            model.text_encoder = Flux2Initializer.load_small_text_encoder(model_config, bits=model.bits)
-        model.small_decoder = small_decoder
-        if small_decoder:
-            model.vae = Flux2SmallDecoderLoader.with_small_decoder(model.vae, bits=model.bits)
-        Flux2Initializer._apply_lora(model, lora_paths, lora_scales, bake_lora, weights)
-        if model.quantize_method is not None:
+        # The tokenizers are Python work and the weights are not, so the two load at the same time.
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            tokenizers = executor.submit(Flux2Initializer._init_tokenizers, model, path)
+            Flux2Initializer._init_models(model)
+            model.quantize_method = LowBitQuantizer.applicable(quantize_method, weights)
+            quantized_on_load = Flux2Initializer._apply_weights(model, weights, quantize)
+            if small_text_encoder:
+                model.text_encoder = Flux2Initializer.load_small_text_encoder(model_config, bits=model.bits)
+            model.small_decoder = small_decoder
+            if small_decoder:
+                model.vae = Flux2SmallDecoderLoader.with_small_decoder(model.vae, bits=model.bits)
+            Flux2Initializer._apply_lora(model, lora_paths, lora_scales, bake_lora, weights)
             del weights
-            LowBitQuantizer.evaluate(model.transformer)
-        model.compute_precision = precision
-        if compute_precision is not None:
-            # Last, so it casts the final parameters, whatever quantization and LoRA produced.
-            model.transformer.apply_compute_precision(precision)
+            Flux2Initializer._evaluate(model, quantized_on_load, tokenizers)
+            model.compute_precision = precision
+            if compute_precision is not None:
+                # Last, so it casts the final parameters, whatever quantization and LoRA produced.
+                model.transformer.apply_compute_precision(precision)
+            tokenizers.result()
 
     @staticmethod
     def supports_small_text_encoder(model_config: ModelConfig) -> bool:
@@ -144,10 +149,11 @@ class Flux2Initializer:
         model.transformer = Flux2Transformer(**model.model_config.transformer_overrides)
         model.text_encoder = None
         if not model.small_text_encoder:
-            model.text_encoder = Qwen3TextEncoder(**model.model_config.text_encoder_overrides)
+            model.text_encoder = Qwen3TextEncoder(evaluate_layers=True, **model.model_config.text_encoder_overrides)
 
     @staticmethod
-    def _apply_weights(model, weights: LoadedWeights, quantize: int | None) -> None:
+    def _apply_weights(model, weights: LoadedWeights, quantize: int | None) -> bool:
+        # Returns whether the weights are quantized now, and not already in the files.
         model.bits = WeightApplier.apply_and_quantize(
             weights=weights,
             quantize_arg=quantize,
@@ -157,6 +163,7 @@ class Flux2Initializer:
             models=Flux2Initializer._weighted_models(model),
             quantize_methods=None if model.quantize_method is None else {"transformer": model.quantize_method},
         )
+        return model.bits is not None and weights.meta_data.quantization_level is None
 
     @staticmethod
     def _weighted_models(model) -> dict:
@@ -164,6 +171,20 @@ class Flux2Initializer:
         if not model.small_text_encoder:
             models["text_encoder"] = model.text_encoder
         return models
+
+    @staticmethod
+    def _evaluate(model, quantized_on_load: bool, tokenizers: Future) -> None:
+        # Other weights stay lazy, so that they are not in memory while an image is encoded.
+        if quantized_on_load:
+            LowBitQuantizer.evaluate(model.transformer, progress=model.quantize_method is not None)
+        encoder = getattr(model, "text_encoder", None)
+        if model.bits is None or not isinstance(encoder, Qwen3TextEncoder):
+            return
+        # Read the text encoder while the tokenizers load. The prompt encode reads the layers that are left.
+        for layer in (encoder.embed_tokens, *encoder.layers[: max(Flux2PromptEncoder.OUT_LAYERS)]):
+            if tokenizers.done():
+                return
+            mx.eval(layer.parameters())
 
     @staticmethod
     def _apply_lora(

@@ -97,6 +97,7 @@ class LowBitQuantizer:
     _STARTS = tuple(product((1.0, 0.85, 0.7, 0.55), repeat=2))
     _REFINE_STEPS = 3
     _CHUNK_ELEMENTS = 1 << 22
+    _READ_AHEAD = 4
     PROTECTED_BITS = 8
 
     @staticmethod
@@ -185,14 +186,15 @@ class LowBitQuantizer:
         return layer.weight, layer.scales, getattr(layer, "biases", None)
 
     @staticmethod
-    def evaluate(model: nn.Module) -> None:
-        # The search is a long lazy graph over the source weights. A compiled denoiser would run it again on every
-        # step, and all layers at once would hold it in memory, so it runs here, one layer at a time.
-        layers = tree_flatten(model.leaf_modules(), is_leaf=nn.Module.is_module)
-        for _, layer in tqdm(layers, desc="Quantizing", unit="layer"):
-            mx.eval(layer.parameters())
-            # The search of one layer leaves its source and float32 copies in MLX's cache, about 1 GB for the widest.
-            mx.clear_cache()
+    def evaluate(model: nn.Module, progress: bool = True) -> None:
+        # Quantizes one layer at a time, so that the source weights of a few layers only are in memory. The next layers
+        # are read while the GPU works. Without this, a compiled denoiser would hold the whole lazy graph and run it
+        # again on every step.
+        layers = [layer.parameters() for _, layer in tree_flatten(model.leaf_modules(), is_leaf=nn.Module.is_module)]
+        for index, parameters in enumerate(tqdm(layers, desc="Quantizing", unit="layer", disable=not progress)):
+            mx.async_eval(layers[index + 1 : index + 1 + LowBitQuantizer._READ_AHEAD])
+            mx.eval(parameters)
+        mx.clear_cache()
 
     @staticmethod
     def search(weight: mx.array, group_size: int, bits: int, dtype: mx.Dtype) -> tuple[mx.array, mx.array, mx.array]:

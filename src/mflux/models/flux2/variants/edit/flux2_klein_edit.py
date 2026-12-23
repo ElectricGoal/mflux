@@ -117,13 +117,13 @@ class Flux2KleinEdit(nn.Module):
             needs_negative_cache=negative_prompt_embeds is not None,
         )
 
-        # Encode the references before the loop, not inside step 1 (#1003).
-        if image_latents is not None:
-            mx.eval(image_latents)
-
         # 4. Denoising loop
         ctx = self.callbacks.start(seed=seed, prompt=prompt, config=config)
         ctx.before_loop(latents)
+        # Encode the references before the loop, not inside step 1 (#1003), and after the callback that frees the text
+        # encoder, so that the two are not in memory together.
+        if image_latents is not None:
+            mx.eval(image_latents)
         predict = self._predict(self.transformer)
         cached_predict = self._cached_predict(self.transformer) if cache_enabled else None
         for step_idx, t in enumerate(config.time_steps):
