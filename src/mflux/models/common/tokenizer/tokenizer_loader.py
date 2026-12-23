@@ -1,7 +1,6 @@
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import transformers
 from huggingface_hub import snapshot_download
 from huggingface_hub.utils import LocalEntryNotFoundError
 
@@ -17,6 +16,10 @@ if TYPE_CHECKING:
 
 
 class TokenizerLoader:
+    # The path, class and tokenizer of the last probe that loaded one. load() takes it from here, so that a tokenizer
+    # is read and parsed once and not twice.
+    _probed: tuple[Path, str, object] | None = None
+
     @staticmethod
     def load(
         definition: "TokenizerDefinition",
@@ -30,11 +33,15 @@ class TokenizerLoader:
             tokenizer_class=definition.tokenizer_class,
         )
 
-        raw_tokenizer = TokenizerLoader._load_raw_tokenizer(
-            tokenizer_path=tokenizer_path,
-            tokenizer_class=definition.tokenizer_class,
-            chat_template=definition.chat_template,
-        )
+        probed, TokenizerLoader._probed = TokenizerLoader._probed, None
+        if probed is not None and probed[:2] == (tokenizer_path, definition.tokenizer_class):
+            raw_tokenizer = TokenizerLoader._with_chat_template(probed[2], definition.chat_template)
+        else:
+            raw_tokenizer = TokenizerLoader._load_raw_tokenizer(
+                tokenizer_path=tokenizer_path,
+                tokenizer_class=definition.tokenizer_class,
+                chat_template=definition.chat_template,
+            )
 
         return TokenizerLoader._create_tokenizer(
             raw_tokenizer=raw_tokenizer,
@@ -246,12 +253,13 @@ class TokenizerLoader:
         TokenizerLoader._get_tokenizer_class(tokenizer_class)
 
         try:
-            TokenizerLoader._load_raw_tokenizer(
+            tokenizer = TokenizerLoader._load_raw_tokenizer(
                 tokenizer_path=path,
                 tokenizer_class=tokenizer_class,
             )
         except Exception as exc:  # noqa: BLE001
             return False, exc
+        TokenizerLoader._probed = (path, tokenizer_class, tokenizer)
         return True, None
 
     @staticmethod
@@ -363,14 +371,20 @@ class TokenizerLoader:
                 local_files_only=True,
             )
 
+        return TokenizerLoader._with_chat_template(tokenizer, chat_template)
+
+    @staticmethod
+    def _with_chat_template(tokenizer, chat_template: str | None):
         # Apply chat_template from definition if provided and not already set
         if chat_template and not getattr(tokenizer, "chat_template", None):
             tokenizer.chat_template = chat_template
-
         return tokenizer
 
     @staticmethod
     def _get_tokenizer_class(tokenizer_class: str):
+        # Imported on first use: it takes half a second, which a caller can spend on reading weights.
+        import transformers
+
         if hasattr(transformers, tokenizer_class):
             return getattr(transformers, tokenizer_class)
         raise ValueError(f"Unknown tokenizer class: {tokenizer_class}")

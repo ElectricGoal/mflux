@@ -6,7 +6,6 @@ import mlx.core as mx
 from mlx import nn
 from mlx.utils import tree_flatten
 from tqdm import tqdm
-from transformers import PreTrainedTokenizer
 
 from mflux.models.common.compute_precision import ComputePrecision
 from mflux.models.common.lora.mapping.lora_saver import LoRASaver
@@ -15,6 +14,8 @@ from mflux.models.common.weights.loading.weight_definition import ComponentDefin
 from mflux.utils.version_util import VersionUtil
 
 if TYPE_CHECKING:
+    from transformers import PreTrainedTokenizer
+
     from mflux.models.common.weights.loading.weight_definition import WeightDefinitionType
 
 
@@ -84,7 +85,7 @@ class ModelSaver:
             ModelSaver._save_weights(base_path, bits, component, subdir, dtype)
 
     @staticmethod
-    def _save_tokenizer(base_path: str, tokenizer: PreTrainedTokenizer, subdir: str) -> None:
+    def _save_tokenizer(base_path: str, tokenizer: "PreTrainedTokenizer", subdir: str) -> None:
         path = Path(base_path) / subdir
         path.mkdir(parents=True, exist_ok=True)
         tokenizer.save_pretrained(path)
