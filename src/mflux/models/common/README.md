@@ -88,7 +88,7 @@ Measured on FLUX.2 klein 4B (Apple M4, 512×512, 4 steps, 8 prompts × 2 seeds, 
 
 Both methods had a lower output error than `-q 3` on all 16 samples, and a higher PSNR on 14 of them. If `-q 4` fits in memory, use it: it is closer to bf16 than any 3-bit method. At 4 bits `rotate` lowers the output error too, but the images were not measurably closer.
 
-- The search takes about 40 seconds each time klein 4B loads. Save the model with `mflux-save` to do it once.
+- The search takes about 4 seconds each time klein 4B loads. Save the model with `mflux-save` to do it once.
 - It needs the upstream weights, so it never uses the `mflux-community` repos. It has no effect on a model that is already quantized.
 - An mflux version without this option cannot load a `rotate` model, and stops with an error.
 - LoRAs work with both methods. Without the unquantized weights (a saved model), a baked LoRA turns its layers into ordinary 8-bit layers, as for any 3-bit model.
