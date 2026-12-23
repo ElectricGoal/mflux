@@ -6,6 +6,7 @@ from mlx import nn
 from mflux.models.common.config import ModelConfig
 from mflux.models.common.config.config import Config
 from mflux.models.common.latent_creator.latent_creator import Img2Img, LatentCreator
+from mflux.models.common.quantization.low_bit import LowBitQuantizer
 from mflux.models.common.step_cache.step_cache import StepCache
 from mflux.models.common.vae.vae_decode_options import VAEDecodeOptions
 from mflux.models.common.vae.vae_util import VAEUtil
@@ -30,6 +31,7 @@ class QwenImage21(nn.Module):
     text_encoder: Qwen21TextEncoder | Qwen21SmallTextEncoder | None
     small_text_encoder: bool = False
     ssd_stream: bool = False
+    quantize_method: str | None = None
 
     def __init__(
         self,
@@ -42,6 +44,7 @@ class QwenImage21(nn.Module):
         compute_precision: mx.Dtype | None = None,
         small_text_encoder: bool = False,
         ssd_stream: bool = False,
+        quantize_method: str | None = None,
     ):
         super().__init__()
         Qwen21Initializer.init(
@@ -55,6 +58,7 @@ class QwenImage21(nn.Module):
             compute_precision=compute_precision,
             small_text_encoder=small_text_encoder,
             ssd_stream=ssd_stream,
+            quantize_method=quantize_method,
         )
 
     def generate_image(
@@ -163,6 +167,7 @@ class QwenImage21(nn.Module):
         decoded = VAEUtil.decode(vae=self.vae, latent=latents, tiling_config=self.tiling_config)
         parameters = {
             **step_cache.generation_parameters(step_cache_ratio),
+            **LowBitQuantizer.generation_parameters(self),
             **self.compute_precision.generation_parameters(),
             **VAEDecodeOptions.generation_parameters(self),
         }

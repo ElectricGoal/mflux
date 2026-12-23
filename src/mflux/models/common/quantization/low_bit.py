@@ -105,8 +105,10 @@ class LowBitQuantizer:
         # A layer outside the block lists: an embedder, the shared modulation, the output head. It runs once and every
         # block depends on it, so its error is not averaged over the depth of the model. On FLUX.2 klein 4B at 3 bits,
         # 8 bits for these layers cost 7% more memory and lower the output error as much as the rotation does.
+        # A list index at the end of a path is a layer of an nn.Sequential (the shared modulation of Qwen-Image-2.1), and
+        # not a block.
         # shortcut: a model that keeps its blocks outside lists would get 8 bits everywhere, give it its own rule then.
-        return not any(part.isdigit() for part in path.split("."))
+        return not any(part.isdigit() for part in path.split(".")[:-1])
 
     @staticmethod
     def validate(method: str | None, bits: int | None) -> None:
