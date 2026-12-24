@@ -65,7 +65,7 @@ image.save("dog.png")
 
 ### Better 3-bit quantization
 
-`--quantize-method` changes how `-q N` quantizes the transformer (or the UNet and the ControlNet) of a model. It is off by default. Every command that has `-q` takes it, `mflux-save` included. The numbers below are for FLUX.2 klein 4B; mflux has run the methods on FLUX.2 klein 4B and Qwen-Image-2.1-Turbo only.
+`--quantize-method` changes how `-q N` quantizes the transformer (or the UNet and the ControlNet) of a model. It is off by default. Every command that has `-q` takes it, `mflux-save` included. The numbers below are for FLUX.2 klein 4B. The methods were also run on Qwen-Image-2.1-Turbo, Kandinsky ImageSR 2.0, and Z-Image-Turbo with its ControlNet; they are not tested on the other models.
 
 - `rotate` rotates the weights before it quantizes them, and searches the scale of each weight group. The layer applies the same rotation to its input. A layer whose input width is not a multiple of 256 gets `clip`.
 - `clip` only searches the scale of each weight group. It has no cost per step, and the file is an ordinary quantized model with ordinary layers.
