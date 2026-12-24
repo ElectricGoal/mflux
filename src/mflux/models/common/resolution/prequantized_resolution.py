@@ -4,6 +4,7 @@ import sys
 from collections.abc import Iterator
 
 from mflux.cli.defaults.defaults import QUANTIZE_CHOICES
+from mflux.models.common.quantization.low_bit import LowBitQuantizer
 from mflux.models.common.resolution.path_resolution import PathResolution
 from mflux.models.common.weights.loading.weight_definition import ComponentDefinition
 
@@ -198,7 +199,7 @@ class PrequantizedResolution:
             return upstream, "no -q", False
         if request == PrequantizedResolution.UPSTREAM:
             return upstream, "-q none", True
-        if quantize_method is not None:
+        if (quantize_method or LowBitQuantizer.cli_method) is not None:
             return upstream, PrequantizedResolution._METHOD, True
         if not PrequantizedResolution._enabled:
             return upstream, "pre-quantized repos off for this command", False

@@ -147,7 +147,12 @@ class WeightApplier:
             model.update(component_weights, strict=False)
         elif stored_q is None:
             model.update(component_weights, strict=False)
-            if not component.skip_quantization:
+            method = LowBitQuantizer.cli_methods([component.name], weights).get(component.name)
+            if component.skip_quantization:
+                pass
+            elif method is not None:
+                LowBitQuantizer.quantize(model, quantization_predicate, group_size=64, bits=bits, method=method)
+            else:
                 nn.quantize(model, class_predicate=quantization_predicate, bits=bits)
         else:
             WeightApplier._restore_rotated_layers(model, component_weights)
@@ -169,6 +174,8 @@ class WeightApplier:
         # quantize_methods names the LowBitQuantizer method of a component ({"transformer": "rotate"}); every other
         # component is quantized as nn.quantize does it. It has no effect on weights that are stored quantized. The
         # caller runs LowBitQuantizer.evaluate() on such a component after it has dropped the loaded weights.
+        # Without quantize_methods, the --quantize-method of the command applies to the denoiser components, and
+        # CallbackManager.register_callbacks runs the evaluate().
         stored_q = weights.meta_data.quantization_level
         components = {c.name: c for c in weight_definition.get_components()}
 
@@ -181,8 +188,12 @@ class WeightApplier:
             WeightApplier._set_weights(weights, models, components)
         elif stored_q is None:
             WeightApplier._set_weights(weights, models, components)
+            if quantize_methods is None:
+                quantize_methods = LowBitQuantizer.cli_methods(models, weights)
             WeightApplier._quantize(models, bits, components, weight_definition, methods=quantize_methods)
         else:
+            if quantize_methods is None:
+                LowBitQuantizer.cli_methods(models, weights)  # Only for its warning: the stored weights stay.
             WeightApplier._quantize(models, bits, components, weight_definition, weights=weights)
             WeightApplier._set_weights(weights, models, components)
 

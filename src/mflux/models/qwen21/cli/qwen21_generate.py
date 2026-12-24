@@ -30,7 +30,6 @@ def build_parser() -> CommandLineParser:
     parser = CommandLineParser(description="Generate an image using Qwen Image 2.1 model.")
     parser.add_general_arguments()
     parser.add_model_arguments(require_model_arg=False, default_model=DEFAULT_MODEL)
-    parser.add_quantize_method_arguments()
     parser.add_compute_precision_arguments()
     parser.add_small_text_encoder_arguments(Qwen21SmallTextEncoder.CLI_HELP)
     parser.add_lora_arguments()

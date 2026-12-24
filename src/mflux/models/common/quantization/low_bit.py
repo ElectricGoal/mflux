@@ -93,6 +93,12 @@ class LowBitQuantizer:
     # rotate does the same on the rotated weight, for every Linear whose input width is a multiple of 256.
     METHODS = ("clip", "rotate")
 
+    # The --quantize-method of this command. The parser sets it. The shared loader reads it for a model class that has
+    # no quantize_method argument, so the option works on every command that has -q.
+    # shortcut: one value for the process, like the -q request in PrequantizedResolution; give a model class its own
+    # quantize_method argument when the Python API needs the method for it.
+    cli_method: str | None = None
+
     # Each start clips the minimum and the maximum of a group to these shares, independently.
     _STARTS = tuple(product((1.0, 0.85, 0.7, 0.55), repeat=2))
     _REFINE_STEPS = 3
@@ -127,8 +133,31 @@ class LowBitQuantizer:
         stored_bits = weights.meta_data.quantization_level
         if stored_bits is not None:
             print(f"⚠️  Model is pre-quantized at {stored_bits}-bit. Ignoring the quantize method {method!r}.")
+            # Ignored for the whole command: the loader does not warn again, and the image does not record it.
+            LowBitQuantizer.cli_method = None
             return None
         return method
+
+    @staticmethod
+    def is_denoiser(component: str) -> bool:
+        # The components that cli_method applies to. Text encoders and VAEs keep nn.quantize.
+        return "transformer" in component or component in ("unet", "controlnet")
+
+    @staticmethod
+    def cli_methods(components, weights: "LoadedWeights") -> dict[str, str]:
+        denoisers = [name for name in components if LowBitQuantizer.is_denoiser(name)]
+        method = LowBitQuantizer.applicable(LowBitQuantizer.cli_method, weights) if denoisers else None
+        return {} if method is None else dict.fromkeys(denoisers, method)
+
+    @staticmethod
+    def evaluate_denoisers(model) -> None:
+        # For a model that got its method from cli_method. The search of a layer is lazy, and a compiled denoiser
+        # would run it again on every step. A model with its own quantize_method has evaluated its layers.
+        if LowBitQuantizer.cli_method is None or getattr(model, "quantize_method", None) is not None:
+            return
+        for name, module in model.children().items() if isinstance(model, nn.Module) else ():
+            if LowBitQuantizer.is_denoiser(name) and isinstance(module, nn.Module):
+                LowBitQuantizer.evaluate(module)
 
     @staticmethod
     def generation_parameters(model) -> dict:

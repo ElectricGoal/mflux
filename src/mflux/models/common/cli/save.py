@@ -170,7 +170,6 @@ def _main():
     # 0. Parse command line arguments
     parser = CommandLineParser(description="Save a quantized version of a model to disk.")  # fmt: off
     parser.add_model_arguments(path_type="save", require_model_arg=True)
-    parser.add_quantize_method_arguments()
     parser.add_lora_arguments()
     parser.add_hf_symlink_argument()
     args = parser.parse_args()
@@ -179,8 +178,6 @@ def _main():
     key = SaveDispatch.resolve_registry_key(parser, args.model, args.base_model)
     model_class = MODEL_CLASSES[key]
     accepted = inspect.signature(model_class).parameters
-    if args.quantize_method is not None and "quantize_method" not in accepted:
-        parser.error(f"argument --quantize-method: mflux does not support it for {key}.")
 
     if key == "ideogram-4-fp8":
         model_config = Ideogram4WeightDefinition.resolve_inference_config(
@@ -227,7 +224,8 @@ def _main():
             Iris.check_save(model_config, LoraResolution.resolve_paths(args.lora_paths), args.lora_scales)
         except ValueError as error:
             parser.error(f"argument --lora: {error}")
-    if args.quantize_method is not None:
+    if args.quantize_method is not None and "quantize_method" in accepted:
+        # A model class without the argument gets the method from LowBitQuantizer.cli_method.
         lora_kwargs["quantize_method"] = args.quantize_method
     model = model_class(
         quantize=args.quantize,

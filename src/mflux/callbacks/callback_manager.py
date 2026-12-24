@@ -9,6 +9,7 @@ from mflux.callbacks.instances.depth_saver import DepthImageSaver
 from mflux.callbacks.instances.memory_saver import MemorySaver
 from mflux.callbacks.instances.stepwise_handler import StepwiseHandler
 from mflux.callbacks.shutdown_state import ShutdownState
+from mflux.models.common.quantization.low_bit import LowBitQuantizer
 from mflux.models.common.vae.tiling_config import TilingConfig
 
 
@@ -21,6 +22,8 @@ class CallbackManager:
         enable_canny_saver: bool = False,
         enable_depth_saver: bool = False,
     ) -> MemorySaver | None:
+        LowBitQuantizer.evaluate_denoisers(model)
+
         # Battery saver (always enabled)
         CallbackManager._register_battery_saver(args, model)
 

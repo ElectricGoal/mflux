@@ -3,14 +3,12 @@
 import json
 import sys
 from types import SimpleNamespace
-from unittest import mock
 
 import mlx.core as mx
 import pytest
 from mlx import nn
 from mlx.utils import tree_flatten
 
-from mflux.models.common.cli import save
 from mflux.models.common.config.model_config import AVAILABLE_MODELS
 from mflux.models.common.lora.layer.fused_linear_lora_layer import FusedLoRALinear
 from mflux.models.common.lora.layer.linear_lokr_layer import LoKrLinear
@@ -460,13 +458,68 @@ def test_flux2_applies_the_method_to_the_transformer_and_records_it(monkeypatch,
         assert "Ignoring the quantize method 'rotate'" in capsys.readouterr().out
 
 
-def test_mflux_save_names_the_method_and_refuses_a_model_without_it(monkeypatch, tmp_path, capsys):
+def test_mflux_save_names_the_method(monkeypatch, tmp_path):
     monkeypatch.setenv("MFLUX_MODELS_DIR", str(tmp_path))
     assert SaveTarget.resolve(None, "z-image-turbo", None, 3, False).name == "Z-Image-Turbo-mflux-q3"
     named = SaveTarget.resolve(None, "flux2-klein-4b", None, 3, False, quantize_method="rotate").name
     assert named.endswith("-mflux-q3-rotate")
     assert SaveTarget.OLD_SUFFIX.sub("", named) == named.removesuffix("-mflux-q3-rotate")
-    argv = ["mflux-save", "--model", "z-image-turbo", "-q", "3", "--quantize-method", "clip", "--path", "x"]
-    with mock.patch.object(sys, "argv", argv), pytest.raises(SystemExit):
-        save.main()
-    assert "does not support it for z-image-turbo" in capsys.readouterr().err
+
+
+# --- every command that has -q ---
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_the_command_method_reaches_a_model_without_the_argument(monkeypatch, method):
+    weights = {"transformer": _tiny_weights(), "other": _tiny_weights()}
+    monkeypatch.setattr(LowBitQuantizer, "cli_method", method)
+    models = _applied(weights, 3)
+    assert _same_parameters(models["transformer"], _applied(weights, 3, {"transformer": method})["transformer"])
+    monkeypatch.setattr(LowBitQuantizer, "cli_method", None)
+    assert _same_parameters(models["other"], _applied(weights, 3)["other"])
+    assert not _same_parameters(models["transformer"], _applied(weights, 3)["transformer"])
+
+
+def test_the_command_method_is_for_the_denoiser_components():
+    names = ("transformer", "unet", "controlnet", "transformer_controlnet", "unconditional_transformer")
+    assert all(LowBitQuantizer.is_denoiser(name) for name in names)
+    assert not any(LowBitQuantizer.is_denoiser(name) for name in ("text_encoder", "t5_encoder", "vae", "decoder"))
+
+
+def test_stored_quantized_weights_ignore_the_command_method(monkeypatch, capsys):
+    stored = _applied({"transformer": _tiny_weights()}, 3)["transformer"].parameters()
+    monkeypatch.setattr(LowBitQuantizer, "cli_method", "clip")
+    models = _applied({"transformer": stored}, None, stored=3)
+    assert "Ignoring the quantize method 'clip'" in capsys.readouterr().out
+    assert LowBitQuantizer.cli_method is None
+    assert not hasattr(models["transformer"].wide, "quantize_method")
+
+
+def test_every_command_with_q_takes_the_option_and_the_loader_gets_it(monkeypatch):
+    from mflux.models.z_image.cli import z_image_generate
+
+    argv = ["mflux-generate-z-image", "--prompt", "x", "-q", "3"]
+    monkeypatch.setattr(sys, "argv", [*argv, "--quantize-method", "clip"])
+    assert z_image_generate.build_parser().parse_args().quantize_method == "clip"
+    assert LowBitQuantizer.cli_method == "clip"
+    config = AVAILABLE_MODELS["flux2-klein-4b"]
+    root, reason, _ = PrequantizedResolution._resolve(config, None, 4, False, True, ["*"], ["transformer"])
+    assert root == config.model_name and "--quantize-method" in reason
+    monkeypatch.setattr(sys, "argv", argv)
+    z_image_generate.build_parser().parse_args()
+    assert LowBitQuantizer.cli_method is None
+
+
+def test_the_command_method_is_searched_before_the_first_step(monkeypatch):
+    evaluated = []
+    monkeypatch.setattr(LowBitQuantizer, "evaluate", staticmethod(evaluated.append))
+    model = nn.Module()
+    model.transformer, model.text_encoder = Tiny(), Tiny()
+    LowBitQuantizer.evaluate_denoisers(model)
+    assert evaluated == []
+    monkeypatch.setattr(LowBitQuantizer, "cli_method", "clip")
+    LowBitQuantizer.evaluate_denoisers(model)
+    assert evaluated == [model.transformer]
+    model.quantize_method = "clip"  # A model with its own argument has evaluated its layers.
+    LowBitQuantizer.evaluate_denoisers(model)
+    assert evaluated == [model.transformer]

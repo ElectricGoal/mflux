@@ -13,8 +13,10 @@ os.environ["MLX_ENABLE_TF32"] = "0"
 def _no_cli_quantize_request():
     # A parsed command line records a missing -q as "auto" for the process (#938). A CLI test must not turn the
     # next test's Python API load (quantize=None) into a pre-quantized download.
+    # The same holds for --quantize-method, which the shared loader reads.
+    from mflux.models.common.quantization.low_bit import LowBitQuantizer
     from mflux.models.common.resolution.prequantized_resolution import PrequantizedResolution
 
-    PrequantizedResolution._cli_request = None
+    PrequantizedResolution._cli_request = LowBitQuantizer.cli_method = None
     yield
-    PrequantizedResolution._cli_request = None
+    PrequantizedResolution._cli_request = LowBitQuantizer.cli_method = None
