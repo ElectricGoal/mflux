@@ -3,6 +3,7 @@ from mlx import nn
 
 from mflux.models.common.config.config import Config
 from mflux.models.common.config.model_config import ModelConfig
+from mflux.models.common.quantization.low_bit import LowBitQuantizer
 from mflux.models.common.weights.saving.model_saver import ModelSaver
 from mflux.models.sensenova.latent_creator.sensenova_latent_creator import SenseNovaLatentCreator
 from mflux.models.sensenova.model.sensenova_scheduler.sensenova_scheduler import SenseNovaScheduler
@@ -53,6 +54,7 @@ class SenseNova(nn.Module):
     def save_model(self, base_path: str) -> None:
         # The weights load lazily. Read them all first: a save over the checkpoint they come from
         # would otherwise truncate a shard before reading it.
+        LowBitQuantizer.evaluate_pending()
         mx.eval(self.parameters())
         ModelSaver.save_model(
             model=self,

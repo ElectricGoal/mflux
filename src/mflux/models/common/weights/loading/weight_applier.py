@@ -102,6 +102,9 @@ class WeightApplier:
             if name != "rotated_scales":
                 continue
             module = modules.get(path)
+            if isinstance(module, RotatedQuantizedLinear):
+                # Two components share this layer (the refiners of the Z-Image ControlNet): the first one made it.
+                continue
             stored = WeightApplier._nested_get(component_weights, path)
             missing = [part for part in ("weight", "rotated_biases", "hadamard_signs") if part not in stored]
             if missing:
@@ -155,6 +158,7 @@ class WeightApplier:
             else:
                 nn.quantize(model, class_predicate=quantization_predicate, bits=bits)
         else:
+            LowBitQuantizer.cli_methods([component.name], weights)  # Only for its warning: the stored weights stay.
             WeightApplier._restore_rotated_layers(model, component_weights)
             if not component.skip_quantization:
                 stored_predicate = WeightApplier._stored_layer_predicate(component_weights, quantization_predicate)
@@ -175,7 +179,7 @@ class WeightApplier:
         # component is quantized as nn.quantize does it. It has no effect on weights that are stored quantized. The
         # caller runs LowBitQuantizer.evaluate() on such a component after it has dropped the loaded weights.
         # Without quantize_methods, the --quantize-method of the command applies to the denoiser components, and
-        # the start of the first generation runs the evaluate() (LowBitQuantizer.evaluate_pending).
+        # the first generation runs the evaluate() before its loop (LowBitQuantizer.evaluate_pending).
         stored_q = weights.meta_data.quantization_level
         components = {c.name: c for c in weight_definition.get_components()}
 

@@ -3,6 +3,7 @@ import mlx.core as mx
 from mflux.callbacks.callback_registry import CallbackRegistry
 from mflux.models.common.config import ModelConfig
 from mflux.models.common.lora.mapping.lora_loader import LoRALoader
+from mflux.models.common.quantization.low_bit import LowBitQuantizer
 from mflux.models.common.resolution.prequantized_resolution import PrequantizedResolution
 from mflux.models.common.tokenizer import TokenizerLoader
 from mflux.models.common.vae.block_decoder import VAEBlockDecoder
@@ -42,6 +43,7 @@ class ErnieImageInitializer:
         ErnieImageInitializer._init_models(model, model_config)
         ErnieImageInitializer._apply_weights(model, weights, quantize)
         del weights
+        LowBitQuantizer.evaluate_pending()
         mx.eval(model)
         mx.clear_cache()
         ErnieImageInitializer._apply_lora(model, lora_paths, lora_scales, bake_lora)

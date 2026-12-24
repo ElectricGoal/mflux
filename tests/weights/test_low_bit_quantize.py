@@ -510,15 +510,78 @@ def test_every_command_with_q_takes_the_option_and_the_loader_gets_it(monkeypatc
     assert LowBitQuantizer.cli_method is None
 
 
-def test_a_generation_starts_with_the_search_of_a_model_that_nobody_evaluated(monkeypatch):
+def test_a_generation_runs_the_search_of_a_model_that_nobody_evaluated_after_its_callbacks(monkeypatch):
     from mflux.callbacks.callback_registry import CallbackRegistry
 
-    evaluated = []
+    # --low-ram drops the text encoder in a before-loop callback: the search must not share memory with it.
+    evaluated, registry = [], CallbackRegistry()
+    registry.register(SimpleNamespace(call_before_loop=lambda **_: evaluated.append("callback")))
     real = LowBitQuantizer.evaluate
     monkeypatch.setattr(LowBitQuantizer, "evaluate", staticmethod(lambda m: (evaluated.append(m), real(m, False))))
     lazy, by_its_loader = (_applied({"transformer": _tiny_weights()}, 3, {"transformer": "clip"}) for _ in range(2))
     real(by_its_loader["transformer"], False)
-    CallbackRegistry().start(seed=1, prompt="x", config=None)
-    assert evaluated == [lazy["transformer"]]
-    CallbackRegistry().start(seed=1, prompt="x", config=None)
-    assert evaluated == [lazy["transformer"]]
+    registry.start(seed=1, prompt="x", config=None).before_loop(mx.zeros(1))
+    assert evaluated == ["callback", lazy["transformer"]]
+    registry.start(seed=1, prompt="x", config=None).before_loop(mx.zeros(1))
+    assert evaluated == ["callback", lazy["transformer"], "callback"]
+
+
+def test_a_save_runs_the_search_that_no_generation_ran(tmp_path, monkeypatch):
+    monkeypatch.setattr(LowBitQuantizer, "cli_method", "clip")
+    models = _applied({"transformer": _tiny_weights(), "other": _tiny_weights()}, 3)
+    assert [reference() for reference in LowBitQuantizer._pending] == [models["transformer"]]
+    ModelSaver.save_model(SimpleNamespace(**models), 3, str(tmp_path), TinyDefinition)
+    assert not LowBitQuantizer._pending
+
+
+def _applied_single(model: nn.Module, weights: dict, stored: int | None) -> None:
+    loaded = LoadedWeights(components={"controlnet": weights}, meta_data=MetaData(quantization_level=stored))
+    component = ComponentDefinition(name="controlnet", hf_subdir="controlnet", mapping_getter=None)
+    WeightApplier.apply_and_quantize_single(loaded, model, component, None)
+
+
+def test_a_rotated_layer_that_two_components_share_is_restored_once():
+    # The Z-Image ControlNet holds the refiners of the transformer, and its file holds their rotated weights too.
+    stored = _applied({"transformer": _tiny_weights()}, 3, {"transformer": "rotate"})["transformer"].parameters()
+    transformer = _applied({"transformer": stored}, None, stored=3)["transformer"]
+    controlnet = Tiny()
+    controlnet.blocks = transformer.blocks
+    _applied_single(controlnet, stored, 3)
+    assert controlnet.wide is transformer.wide and isinstance(controlnet.wide, RotatedQuantizedLinear)
+    assert isinstance(controlnet.head, nn.QuantizedLinear)
+    x = mx.random.normal((2, IN))
+    assert mx.array_equal(controlnet(x), transformer(x))
+
+
+def test_the_loader_of_one_component_ignores_the_command_method_on_stored_weights(monkeypatch, capsys):
+    stored = _applied({"transformer": _tiny_weights()}, 3)["transformer"].parameters()
+    monkeypatch.setattr(LowBitQuantizer, "cli_method", "clip")
+    _applied_single(Tiny(), stored, 3)
+    assert "Ignoring the quantize method 'clip'" in capsys.readouterr().out
+    assert LowBitQuantizer.cli_method is None
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_an_fp8_layer_gets_the_method_as_a_linear_does(method):
+    from mflux.models.common.lora.layer.dense_weight import dense_weight
+    from mflux.models.ideogram4.model.ideogram4_transformer.fp8_linear import Fp8Linear
+
+    layer = Fp8Linear(IN, OUT, bias=False)
+    layer.weight, layer.weight_scale = mx.to_fp8(_weight(dtype=mx.float32) * 8), mx.full((OUT,), 0.125)
+    real, stock = dense_weight(layer), layer.to_quantized(group_size=GROUP, bits=3)
+    quantized = LowBitQuantizer.quantize_layer(layer, method, GROUP, 3)
+    assert isinstance(quantized, RotatedQuantizedLinear) == (method == "rotate")
+    assert LowBitQuantizer.parts(quantized)[1].dtype == layer.compute_dtype
+    assert _error(real, _decoded(quantized)) < _error(real, _decoded(stock))
+
+
+def test_krea2_reads_the_shape_of_a_rotated_layer():
+    from mflux.models.krea2.krea2_initializer import Krea2Initializer
+
+    assert Krea2Initializer._weight_shape(_layer("rotate")) == (OUT, IN)
+
+
+def test_without_a_predicate_every_layer_that_can_be_quantized_is():
+    model = Tiny()
+    LowBitQuantizer.quantize(model, None, GROUP, 3, "clip")
+    assert model.wide.quantize_method == "clip" and isinstance(model.embed, nn.QuantizedEmbedding)

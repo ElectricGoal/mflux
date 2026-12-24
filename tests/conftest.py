@@ -21,3 +21,4 @@ def _no_cli_quantize_request():
     LowBitQuantizer._pending.clear()
     yield
     PrequantizedResolution._cli_request = LowBitQuantizer.cli_method = None
+    LowBitQuantizer._pending.clear()

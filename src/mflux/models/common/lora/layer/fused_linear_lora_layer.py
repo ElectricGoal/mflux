@@ -4,10 +4,13 @@ from mlx import nn
 from mflux.models.common.lora.layer.dense_weight import dense_weight
 from mflux.models.common.lora.layer.linear_lokr_layer import LoKrLinear
 from mflux.models.common.lora.layer.linear_lora_layer import LoRALinear
+from mflux.models.common.quantization.low_bit import RotatedQuantizedLinear
 
 
 class FusedLoRALinear(nn.Module):
-    def __init__(self, base_linear: nn.Linear | nn.QuantizedLinear, loras: list[LoRALinear | LoKrLinear]):
+    def __init__(
+        self, base_linear: nn.Linear | nn.QuantizedLinear | RotatedQuantizedLinear, loras: list[LoRALinear | LoKrLinear]
+    ):
         super().__init__()
         self.base_linear = base_linear
         self.loras = loras

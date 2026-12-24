@@ -2,6 +2,7 @@ import mlx.core as mx
 
 from mflux.callbacks.callback_registry import CallbackRegistry
 from mflux.models.common.config import ModelConfig
+from mflux.models.common.quantization.low_bit import LowBitQuantizer
 from mflux.models.common.resolution.prequantized_resolution import PrequantizedResolution
 from mflux.models.common.tokenizer import TokenizerLoader
 from mflux.models.common.vae.block_decoder import VAEBlockDecoder
@@ -34,6 +35,7 @@ class Ideogram46Initializer:
         Ideogram46Initializer._init_models(model)
         Ideogram46Initializer._apply_weights(model, weights, quantize)
         del weights
+        LowBitQuantizer.evaluate_pending()
         mx.eval(model.parameters())
         mx.clear_cache()
 

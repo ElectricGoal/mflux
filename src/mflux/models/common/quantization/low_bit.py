@@ -162,7 +162,7 @@ class LowBitQuantizer:
     def quantize(model: nn.Module, class_predicate, group_size: int, bits: int, method: str) -> None:
         # nn.quantize with a method. As lazy as nn.quantize: call evaluate() once nothing else holds the weights.
         def convert(path: str, module: nn.Module) -> nn.Module:
-            chosen = class_predicate(path, module)
+            chosen = class_predicate(path, module) if class_predicate else hasattr(module, "to_quantized")
             if not chosen:
                 return module
             layout = {"group_size": group_size, "bits": bits} | (chosen if isinstance(chosen, dict) else {})
@@ -177,9 +177,14 @@ class LowBitQuantizer:
 
     @staticmethod
     def quantize_layer(layer: nn.Module, method: str, group_size: int, bits: int) -> nn.Module:
-        if type(layer) is nn.Linear:
+        from mflux.models.common.lora.layer.dense_weight import dense_weight, is_fp8_linear
+
+        # An fp8 layer (Ideogram 4) holds codes and a scale for each row: its real weight is quantized, in its own dtype.
+        fp8 = is_fp8_linear(layer)
+        if fp8 or type(layer) is nn.Linear:
+            dtype = layer.compute_dtype if fp8 else layer.weight.dtype
             return LowBitQuantizer.quantize_linear(
-                layer.weight, layer.get("bias"), method, group_size=group_size, bits=bits, dtype=layer.weight.dtype
+                dense_weight(layer), layer.get("bias"), method, group_size=group_size, bits=bits, dtype=dtype
             )
         # Any other layer that nn.quantize accepts, an embedding for example, stays as mx.quantize makes it.
         return layer.to_quantized(group_size=group_size, bits=bits)
@@ -225,8 +230,8 @@ class LowBitQuantizer:
 
     @staticmethod
     def evaluate_pending() -> None:
-        # Every generation starts with this call (CallbackRegistry.start), so a model whose loader did not call
-        # evaluate() gets it before the first step, from the command line and from Python.
+        # Every generation calls this before its loop (GenerationContext.before_loop), and so does a save. A model whose
+        # loader did not call evaluate() gets it before the first step, from the command line and from Python.
         for reference in LowBitQuantizer._pending[:]:
             if (model := reference()) is not None:
                 LowBitQuantizer.evaluate(model)

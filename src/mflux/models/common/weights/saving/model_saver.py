@@ -9,7 +9,7 @@ from tqdm import tqdm
 
 from mflux.models.common.compute_precision import ComputePrecision
 from mflux.models.common.lora.mapping.lora_saver import LoRASaver
-from mflux.models.common.quantization.low_bit import StoredQuantization
+from mflux.models.common.quantization.low_bit import LowBitQuantizer, StoredQuantization
 from mflux.models.common.weights.loading.weight_definition import ComponentDefinition
 from mflux.utils.version_util import VersionUtil
 
@@ -30,6 +30,8 @@ class ModelSaver:
     ) -> None:
         # dtypes names a float dtype to write a component in, when it runs wider than its
         # source stores it (the Qwen-Image-2.1-Turbo VAE runs in float32 from bfloat16 weights).
+        # A model that no generation has run still holds a lazy search: one layer at a time, not one shard at a time.
+        LowBitQuantizer.evaluate_pending()
         # Refused before anything is baked or written: a model built with compute_precision holds float16
         # casts of its attention and feed-forward parameters, not the weights it loaded.
         for component_def in weight_definition.get_components():

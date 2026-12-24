@@ -43,7 +43,7 @@ All quantization goes through `nn.quantize(model, class_predicate=..., bits=...,
 
 ### 2.2 Quantize methods (`--quantize-method`)
 
-`models/common/quantization/low_bit.py`. Opt-in, and only for the denoiser components (`LowBitQuantizer.is_denoiser`: a transformer, a UNet, a ControlNet). Every other component keeps `nn.quantize`. Every command that has `-q` has the option: `add_model_arguments` adds it and the parser stores it in `LowBitQuantizer.cli_method`.
+`models/common/quantization/low_bit.py`. Opt-in, and only for the denoiser components (`LowBitQuantizer.is_denoiser`: a transformer, a UNet, a ControlNet). Every other component keeps `nn.quantize`. Every command that has `-q` has the option, except the three that load no image model (`mflux-save-depth`, `mflux-inspire-fibo`, `mflux-refine-fibo`). `mflux-train` ignores it: it reads the quantization from the training config. `add_model_arguments` adds it and the parser stores it in `LowBitQuantizer.cli_method`.
 
 | Method | Layer | What changes |
 |---|---|---|
@@ -51,9 +51,12 @@ All quantization goes through `nn.quantize(model, class_predicate=..., bits=...,
 | `rotate` | `RotatedQuantizedLinear`, or as `clip` when the input width is not a multiple of 256 | The same search on `W R^T`. The layer multiplies its input by `R` (fixed signs, then a Hadamard transform of each block of 256 inputs) and calls `mx.quantized_matmul`. |
 
 - `WeightApplier.apply_and_quantize(..., quantize_methods={"transformer": method})` applies it. It has no effect on a checkpoint that is already quantized.
-- A model class without a `quantize_method` argument needs no code: without `quantize_methods`, the applier uses `cli_method`, `PrequantizedResolution` loads the bf16 weights, `CallbackRegistry.start` runs the search at the start of the first generation (`LowBitQuantizer.evaluate_pending`) and `GeneratedImage` records the method. From Python, set `LowBitQuantizer.cli_method` before the model loads.
+- A model class without a `quantize_method` argument needs no code: without `quantize_methods`, the applier uses `cli_method`, `PrequantizedResolution` loads the bf16 weights, `GenerationContext.before_loop` runs the search after the before-loop callbacks of the first generation (`LowBitQuantizer.evaluate_pending`; `ModelSaver.save_model` calls it too) and `GeneratedImage` records the method. From Python, set `LowBitQuantizer.cli_method` before the model loads.
 - A model class with the argument (FLUX.2, Qwen-Image-2.1) must drop the loaded weights and then call `LowBitQuantizer.evaluate(transformer)`. Without that call, a compiled denoiser runs the search again on every step: on klein 4B a step then takes 6 s, not 3.3 s.
-- A rotated layer saves `weight`, `rotated_scales`, `rotated_biases` and `hadamard_signs`. `WeightApplier._restore_rotated_layers` builds the layer from them and raises if a part is missing.
+- Only `nn.Linear` and fp8 layers (`Fp8Linear` of Ideogram 4) get a method. Every other layer that `nn.quantize` accepts, an embedding for example, stays as `mx.quantize` makes it.
+- The Qwen-Image-2.1 ControlNet calls `nn.quantize` directly, so a method applies to its base transformer only. The Krea 2 ControlNet quantizes after its merge, in `Krea2Initializer._quantize_after_control`, which reads `cli_method` itself.
+- A loader that evaluates a whole model in one call (`mx.eval(model)`) must call `LowBitQuantizer.evaluate_pending()` first. One call for the whole model holds every source weight and every search at the same time.
+- A rotated layer saves `weight`, `rotated_scales`, `rotated_biases` and `hadamard_signs`. `WeightApplier._restore_rotated_layers` builds the layer from them and raises if a part is missing. It leaves a layer that is already rotated: the Z-Image ControlNet holds the refiners of the transformer, and its file holds their weights too.
 - `RotatedQuantizedLinear` is not an `nn.QuantizedLinear`. Code that decodes a base weight must use `dense_weight()` (`models/common/lora/layer/dense_weight.py`), which returns it in the input basis.
 - Under a method, a layer whose path has no list index (`LowBitQuantizer.feeds_every_block`: embedders, shared modulation, output layers) is quantized by `mx.quantize` at 8 bits. Every block depends on these layers. On FLUX.2 klein 4B at 3 bits this lowers the output error as much as the rotation does, for 7% more memory. A model that keeps its blocks outside lists needs its own rule.
 - A `clip` file is an ordinary quantized file with mixed bit widths. The loader reads each layer's width from its shapes.

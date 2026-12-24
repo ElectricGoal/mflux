@@ -28,9 +28,7 @@ class CallbackRegistry:
 
     def start(self, seed: int, prompt: str, config: Config) -> GenerationContext:
         from mflux.callbacks.generation_context import GenerationContext
-        from mflux.models.common.quantization.low_bit import LowBitQuantizer
 
-        LowBitQuantizer.evaluate_pending()
         return GenerationContext(self, seed, prompt, config)
 
     def before_loop_callbacks(self) -> list[BeforeLoopCallback]:

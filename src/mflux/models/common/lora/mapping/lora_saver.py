@@ -112,7 +112,7 @@ class LoRASaver:
 
     @staticmethod
     def _bake_lora_into_linear(
-        base_linear: nn.Linear | nn.QuantizedLinear,
+        base_linear: nn.Linear | nn.QuantizedLinear | RotatedQuantizedLinear,
         lora_layer: LoRALinear,
         path: str = "",
         upgraded: list[str] | None = None,
@@ -139,7 +139,7 @@ class LoRASaver:
 
     @staticmethod
     def _bake_lokr_into_linear(
-        base_linear: nn.Linear | nn.QuantizedLinear,
+        base_linear: nn.Linear | nn.QuantizedLinear | RotatedQuantizedLinear,
         lokr_layer: LoKrLinear,
         path: str = "",
         upgraded: list[str] | None = None,
@@ -262,7 +262,7 @@ class LoRASaver:
 
     @staticmethod
     def _bake_delta_into_linear(
-        base_linear: nn.Linear | nn.QuantizedLinear,
+        base_linear: nn.Linear | nn.QuantizedLinear | RotatedQuantizedLinear,
         delta: mx.array,
         path: str = "",
         upgraded: list[str] | None = None,
