@@ -50,6 +50,10 @@ class GenerationContext:
                 depth_image=depth_image,
                 control_images=control_images,
             )
+        # After the callbacks: --low-ram has dropped the text encoder, so the search does not share memory with it.
+        from mflux.models.common.quantization.low_bit import LowBitQuantizer
+
+        LowBitQuantizer.evaluate_pending()
 
     def in_loop(
         self,

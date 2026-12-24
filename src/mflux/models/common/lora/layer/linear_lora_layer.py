@@ -3,16 +3,18 @@ import math
 import mlx.core as mx
 from mlx import nn
 
+from mflux.models.common.quantization.low_bit import RotatedQuantizedLinear
+
 
 class LoRALinear(nn.Module):
     @staticmethod
     def from_linear(
-        linear: nn.Linear | nn.QuantizedLinear,
+        linear: nn.Linear | nn.QuantizedLinear | RotatedQuantizedLinear,
         r: int = 16,
         scale: float = 1.0,
     ):
         output_dims, input_dims = linear.weight.shape
-        if isinstance(linear, nn.QuantizedLinear):
+        if isinstance(linear, (nn.QuantizedLinear, RotatedQuantizedLinear)):
             input_dims = input_dims * 32 // linear.bits
         lora_lin = LoRALinear(
             input_dims=input_dims,

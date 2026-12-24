@@ -93,6 +93,7 @@ class Flux2Command:
         model = Flux2Klein(
             model_config=Flux2Command.validate(args),
             quantize=args.quantize,
+            quantize_method=args.quantize_method,
             model_path=args.model_path,
             compute_precision=ComputePrecision.dtype_for(args.compute_precision),
             small_text_encoder=args.small_text_encoder,

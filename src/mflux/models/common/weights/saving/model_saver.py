@@ -6,14 +6,16 @@ import mlx.core as mx
 from mlx import nn
 from mlx.utils import tree_flatten
 from tqdm import tqdm
-from transformers import PreTrainedTokenizer
 
 from mflux.models.common.compute_precision import ComputePrecision
 from mflux.models.common.lora.mapping.lora_saver import LoRASaver
+from mflux.models.common.quantization.low_bit import LowBitQuantizer, StoredQuantization
 from mflux.models.common.weights.loading.weight_definition import ComponentDefinition
 from mflux.utils.version_util import VersionUtil
 
 if TYPE_CHECKING:
+    from transformers import PreTrainedTokenizer
+
     from mflux.models.common.weights.loading.weight_definition import WeightDefinitionType
 
 
@@ -28,6 +30,8 @@ class ModelSaver:
     ) -> None:
         # dtypes names a float dtype to write a component in, when it runs wider than its
         # source stores it (the Qwen-Image-2.1-Turbo VAE runs in float32 from bfloat16 weights).
+        # A model that no generation has run still holds a lazy search: one layer at a time, not one shard at a time.
+        LowBitQuantizer.evaluate_pending()
         # Refused before anything is baked or written: a model built with compute_precision holds float16
         # casts of its attention and feed-forward parameters, not the weights it loaded.
         for component_def in weight_definition.get_components():
@@ -83,7 +87,7 @@ class ModelSaver:
             ModelSaver._save_weights(base_path, bits, component, subdir, dtype)
 
     @staticmethod
-    def _save_tokenizer(base_path: str, tokenizer: PreTrainedTokenizer, subdir: str) -> None:
+    def _save_tokenizer(base_path: str, tokenizer: "PreTrainedTokenizer", subdir: str) -> None:
         path = Path(base_path) / subdir
         path.mkdir(parents=True, exist_ok=True)
         tokenizer.save_pretrained(path)
@@ -97,6 +101,7 @@ class ModelSaver:
             # Only float tensors: packed quantized weights are integers.
             weights = {k: v.astype(dtype) if mx.issubdtype(v.dtype, mx.floating) else v for k, v in weights.items()}
         shards = ModelSaver._split_weights(weights)
+        level = StoredQuantization.write(bits, model)
 
         # Build weight_map for index.json (maps each weight key to its shard file)
         weight_map = {}
@@ -107,7 +112,7 @@ class ModelSaver:
                 str(path / shard_filename),
                 shard,
                 {
-                    "quantization_level": str(bits),
+                    "quantization_level": level,
                     "mflux_version": VersionUtil.get_mflux_version(),
                 },
             )
@@ -119,7 +124,7 @@ class ModelSaver:
         # This ensures the saved model works even if custom metadata is stripped
         index_data = {
             "metadata": {
-                "quantization_level": str(bits),
+                "quantization_level": level,
                 "mflux_version": VersionUtil.get_mflux_version(),
             },
             "weight_map": weight_map,

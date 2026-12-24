@@ -4,6 +4,7 @@ import sys
 from collections.abc import Iterator
 
 from mflux.cli.defaults.defaults import QUANTIZE_CHOICES
+from mflux.models.common.quantization.low_bit import LowBitQuantizer
 from mflux.models.common.resolution.path_resolution import PathResolution
 from mflux.models.common.weights.loading.weight_definition import ComponentDefinition
 
@@ -31,6 +32,7 @@ class PrequantizedResolution:
 
     # Why a run on a model with a repo keeps the upstream weights; weights_root logs these at info
     _BAKED = "LoRAs bake into the bf16 weights before quantizing"
+    _METHOD = "--quantize-method quantizes the bf16 weights"
     _MISSING = "{stem} has no {level} repo"
     _UPSTREAM_CACHED = "upstream already cached"
 
@@ -43,11 +45,19 @@ class PrequantizedResolution:
         bake_lora: bool = True,
         upstream_patterns: list[str] | None = None,
         saved_subdirs: list[str] | None = None,
+        quantize_method: str | None = None,
     ) -> str:
         # upstream_patterns and saved_subdirs are what the loader reads: the download patterns of the upstream repo
         # and the component subdirs of an mflux-save. Without them the cache is not checked (rule 6 does not fire).
         root, reason, explains = PrequantizedResolution._resolve(
-            model_config, model_path, quantize, has_loras, bake_lora, upstream_patterns, saved_subdirs
+            model_config,
+            model_path,
+            quantize,
+            has_loras,
+            bake_lora,
+            upstream_patterns,
+            saved_subdirs,
+            quantize_method=quantize_method,
         )
         redirected = model_path is None and root != model_config.model_name
         if redirected or explains:
@@ -175,6 +185,7 @@ class PrequantizedResolution:
         upstream_patterns: list[str] | None,
         saved_subdirs: list[str] | None,
         quiet: bool = False,
+        quantize_method: str | None = None,
     ) -> tuple[str, str, bool]:
         # (root, reason, whether the reason explains an upstream load at info level). First match wins.
         upstream = model_config.model_name
@@ -188,6 +199,8 @@ class PrequantizedResolution:
             return upstream, "no -q", False
         if request == PrequantizedResolution.UPSTREAM:
             return upstream, "-q none", True
+        if (quantize_method or LowBitQuantizer.cli_method) is not None:
+            return upstream, PrequantizedResolution._METHOD, True
         if not PrequantizedResolution._enabled:
             return upstream, "pre-quantized repos off for this command", False
         stem = model_config.mflux_repo_stem

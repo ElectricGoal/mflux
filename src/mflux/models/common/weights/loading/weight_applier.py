@@ -2,7 +2,9 @@ import inspect
 from typing import TYPE_CHECKING
 
 import mlx.nn as nn
+from mlx.utils import tree_flatten, tree_unflatten
 
+from mflux.models.common.quantization.low_bit import LowBitQuantizer, RotatedQuantizedLinear
 from mflux.models.common.resolution.quantization_resolution import QuantizationResolution
 from mflux.models.common.weights.loading.loaded_weights import LoadedWeights
 from mflux.models.common.weights.loading.weight_definition import ComponentDefinition
@@ -90,6 +92,35 @@ class WeightApplier:
         return predicate
 
     @staticmethod
+    def _restore_rotated_layers(model: nn.Module, component_weights: dict) -> None:
+        # Puts a rotated layer in the skeleton wherever the checkpoint holds one. nn.quantize leaves it alone after
+        # that. Anything that does not add up raises: a rotated weight in another kind of layer is noise.
+        modules = dict(model.named_modules())
+        rotated = []
+        for key, scales in tree_flatten(component_weights):
+            path, _, name = key.rpartition(".")
+            if name != "rotated_scales":
+                continue
+            module = modules.get(path)
+            if isinstance(module, RotatedQuantizedLinear):
+                # Two components share this layer (the refiners of the Z-Image ControlNet): the first one made it.
+                continue
+            stored = WeightApplier._nested_get(component_weights, path)
+            missing = [part for part in ("weight", "rotated_biases", "hadamard_signs") if part not in stored]
+            if missing:
+                raise ValueError(f"The rotated layer {path} in the checkpoint has no {', '.join(missing)}.")
+            if type(module) is not nn.Linear:
+                raise ValueError(f"The checkpoint holds a rotated layer at {path}, where this model has no Linear.")
+            inputs = module.weight.shape[1]
+            bits, group_size = stored["weight"].shape[-1] * 32 / inputs, inputs / scales.shape[-1]
+            if bits not in _INFERABLE_BITS or group_size not in _INFERABLE_GROUP_SIZES:
+                raise ValueError(f"Could not read the rotated layer {path} (bits={bits}, group_size={group_size}).")
+            layer = RotatedQuantizedLinear(**stored, bits=int(bits), group_size=int(group_size))
+            rotated.append((path, layer))
+        if rotated:
+            model.update_modules(tree_unflatten(rotated))
+
+    @staticmethod
     def apply_and_quantize_single(
         weights: LoadedWeights,
         model: nn.Module,
@@ -119,9 +150,16 @@ class WeightApplier:
             model.update(component_weights, strict=False)
         elif stored_q is None:
             model.update(component_weights, strict=False)
-            if not component.skip_quantization:
+            method = LowBitQuantizer.cli_methods([component.name], weights).get(component.name)
+            if component.skip_quantization:
+                pass
+            elif method is not None:
+                LowBitQuantizer.quantize(model, quantization_predicate, group_size=64, bits=bits, method=method)
+            else:
                 nn.quantize(model, class_predicate=quantization_predicate, bits=bits)
         else:
+            LowBitQuantizer.cli_methods([component.name], weights)  # Only for its warning: the stored weights stay.
+            WeightApplier._restore_rotated_layers(model, component_weights)
             if not component.skip_quantization:
                 stored_predicate = WeightApplier._stored_layer_predicate(component_weights, quantization_predicate)
                 nn.quantize(model, class_predicate=stored_predicate, bits=bits)
@@ -135,7 +173,13 @@ class WeightApplier:
         models: dict[str, nn.Module],
         quantize_arg: int | None,
         weight_definition: "WeightDefinitionType",
+        quantize_methods: dict[str, str] | None = None,
     ) -> int | None:
+        # quantize_methods names the LowBitQuantizer method of a component ({"transformer": "rotate"}); every other
+        # component is quantized as nn.quantize does it. It has no effect on weights that are stored quantized. The
+        # caller runs LowBitQuantizer.evaluate() on such a component after it has dropped the loaded weights.
+        # Without quantize_methods, the --quantize-method of the command applies to the denoiser components, and
+        # the first generation runs the evaluate() before its loop (LowBitQuantizer.evaluate_pending).
         stored_q = weights.meta_data.quantization_level
         components = {c.name: c for c in weight_definition.get_components()}
 
@@ -148,8 +192,12 @@ class WeightApplier:
             WeightApplier._set_weights(weights, models, components)
         elif stored_q is None:
             WeightApplier._set_weights(weights, models, components)
-            WeightApplier._quantize(models, bits, components, weight_definition)
+            if quantize_methods is None:
+                quantize_methods = LowBitQuantizer.cli_methods(models, weights)
+            WeightApplier._quantize(models, bits, components, weight_definition, methods=quantize_methods)
         else:
+            if quantize_methods is None:
+                LowBitQuantizer.cli_methods(models, weights)  # Only for its warning: the stored weights stay.
             WeightApplier._quantize(models, bits, components, weight_definition, weights=weights)
             WeightApplier._set_weights(weights, models, components)
 
@@ -177,6 +225,7 @@ class WeightApplier:
         components: dict,
         weight_definition: "WeightDefinitionType",
         weights: LoadedWeights | None = None,
+        methods: dict[str, str] | None = None,
     ) -> None:
         # Models whose dims are not divisible by 64 (e.g. Boogu's 3360 hidden size)
         # can opt into a smaller group size; defaults to MLX's 64 for every other model.
@@ -196,7 +245,11 @@ class WeightApplier:
                 continue
             model_predicate = predicate
             if component_weights is not None:
+                WeightApplier._restore_rotated_layers(model, component_weights)
                 model_predicate = WeightApplier._stored_layer_predicate(component_weights, predicate)
+            if methods and name in methods:
+                LowBitQuantizer.quantize(model, model_predicate, group_size=group_size, bits=bits, method=methods[name])
+                continue
             nn.quantize(
                 model,
                 group_size=group_size,

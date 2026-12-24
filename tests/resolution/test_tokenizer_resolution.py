@@ -6,6 +6,7 @@ from huggingface_hub.utils import LocalEntryNotFoundError
 from transformers import BertTokenizer
 
 from mflux.models.common.tokenizer.tokenizer_loader import TokenizerLoader
+from mflux.models.common.weights.loading.weight_definition import TokenizerDefinition
 
 
 def _touch(path: Path) -> None:
@@ -521,3 +522,16 @@ class TestTokenizerResolution:
         assert isinstance(exc_info.value.__cause__, RuntimeError)
         mock_probe_path.assert_called_once_with(model_root / "tokenizer", "AutoTokenizer")
         mock_is_loadable.assert_not_called()
+
+    @pytest.mark.fast
+    def test_a_load_parses_the_tokenizer_once(self, tmp_path):
+        _write_real_tokenizer(tmp_path / "tokenizer")
+        definition = TokenizerDefinition(name="bert", hf_subdir="tokenizer", chat_template="{{ messages }}")
+
+        with patch.object(TokenizerLoader, "_load_raw_tokenizer", wraps=TokenizerLoader._load_raw_tokenizer) as parse:
+            first = TokenizerLoader.load(definition, str(tmp_path))
+            second = TokenizerLoader.load(definition, str(tmp_path))
+
+        assert parse.call_count == 2
+        assert first.tokenizer is not second.tokenizer
+        assert first.tokenizer.chat_template == "{{ messages }}"

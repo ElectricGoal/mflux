@@ -5,6 +5,7 @@ import mflux.models.krea2.model.krea2_scheduler  # noqa: F401 — register er_sd
 from mflux.callbacks.callback_registry import CallbackRegistry
 from mflux.models.common.config import ModelConfig
 from mflux.models.common.lora.mapping.lora_loader import LoRALoader
+from mflux.models.common.quantization.low_bit import LowBitQuantizer, RotatedQuantizedLinear
 from mflux.models.common.resolution.path_resolution import PathResolution
 from mflux.models.common.resolution.prequantized_resolution import PrequantizedResolution
 from mflux.models.common.tokenizer import TokenizerLoader
@@ -46,6 +47,7 @@ class Krea2Initializer:
         Krea2Initializer._apply_weights(model, weights, quantize)
         Krea2Initializer._apply_lora(model, lora_paths, lora_scales, bake_lora, weights)
         del weights
+        LowBitQuantizer.evaluate_pending()
         mx.eval(model)
         mx.clear_cache()
 
@@ -139,8 +141,15 @@ class Krea2Initializer:
             ("transformer", model.transformer),
             ("text_encoder", model.text_encoder),
         ):
-            if not components[name].skip_quantization:
-                nn.quantize(module, bits=quantize, class_predicate=Krea2WeightDefinition.quantization_predicate)
+            if components[name].skip_quantization:
+                continue
+            predicate = Krea2WeightDefinition.quantization_predicate
+            if name == "transformer" and LowBitQuantizer.cli_method is not None:
+                # The weights are merged by now, so the search runs here, one layer at a time.
+                LowBitQuantizer.quantize(module, predicate, 64, quantize, LowBitQuantizer.cli_method)
+                LowBitQuantizer.evaluate(module)
+            else:
+                nn.quantize(module, bits=quantize, class_predicate=predicate)
         model.bits = quantize
 
     @staticmethod
@@ -238,7 +247,7 @@ class Krea2Initializer:
     def _weight_shape(layer: nn.Module) -> tuple[int, int]:
         # (out, in) of a dense or quantized Linear; a quantized one packs bits-wide inputs into uint32 words.
         out_features, in_features = layer.weight.shape
-        if isinstance(layer, nn.QuantizedLinear):
+        if isinstance(layer, (nn.QuantizedLinear, RotatedQuantizedLinear)):
             in_features = in_features * 32 // layer.bits
         return out_features, in_features
 

@@ -9,6 +9,7 @@ import mlx.core as mx
 from mlx.utils import tree_unflatten
 
 from mflux.cli.defaults.defaults import MFLUX_CACHE_DIR
+from mflux.models.common.quantization.low_bit import StoredQuantization
 from mflux.models.common.resolution.path_resolution import PathResolution
 from mflux.models.common.weights.loading.loaded_weights import LoadedWeights, MetaData
 from mflux.models.common.weights.loading.safetensors_reader import SafetensorsReader
@@ -277,11 +278,7 @@ class WeightLoader:
         if quantization_level_str is None and mflux_version is None:
             return None, None, None
 
-        # Convert quantization level from string to int
-        if quantization_level_str in (None, "None", "null", ""):
-            quantization_level = None
-        else:
-            quantization_level = int(quantization_level_str)
+        quantization_level = StoredQuantization.read(quantization_level_str)
 
         if indexed is not None:
             missing = [name for name in indexed if not (path / name).is_file()]

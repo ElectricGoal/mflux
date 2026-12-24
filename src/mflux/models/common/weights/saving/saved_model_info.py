@@ -12,6 +12,7 @@ from huggingface_hub import (
 )
 
 from mflux.models.common.config.model_config import AVAILABLE_MODELS
+from mflux.models.common.quantization.low_bit import StoredQuantization
 from mflux.models.common.resolution.model_revisions import ModelRevisions
 from mflux.utils.version_util import VersionUtil
 
@@ -29,10 +30,17 @@ class SaveTarget:
     # Picks the folder that mflux-save writes to: --path, else $MFLUX_MODELS_DIR/<auto name>.
     MODELS_DIR_ENV_VAR = "MFLUX_MODELS_DIR"
     # An earlier mflux save loaded as a local --model ("z-image-turbo-MFlux-q8") keeps only its base name.
-    OLD_SUFFIX = re.compile(r"-mflux-(q\d+|bf16|fp8)(-lora\d+)?$", re.IGNORECASE)
+    OLD_SUFFIX = re.compile(r"-mflux-(q\d+|bf16|fp8)(-clip|-rotate)?(-lora\d+)?$", re.IGNORECASE)
 
     @staticmethod
-    def resolve(path_arg: str | None, key: str, model_path: str | None, quantize: int | None, has_loras: bool) -> Path:
+    def resolve(
+        path_arg: str | None,
+        key: str,
+        model_path: str | None,
+        quantize: int | None,
+        has_loras: bool,
+        quantize_method: str | None = None,
+    ) -> Path:
         if path_arg:
             return Path(path_arg).expanduser().resolve()
         models_dir_value = os.environ.get(SaveTarget.MODELS_DIR_ENV_VAR)
@@ -45,6 +53,8 @@ class SaveTarget:
             raise ValueError(f"${SaveTarget.MODELS_DIR_ENV_VAR} is not writable: {models_dir}")
 
         name = f"{SaveTarget.base_name(key, model_path)}-mflux-{SaveTarget.precision_label(key, quantize)}"
+        if quantize_method is not None:
+            name += f"-{quantize_method}"
         if has_loras:
             return models_dir / f"{name}-lora{SaveTarget._next_lora_number(models_dir, name):02d}"
         target = models_dir / name
@@ -81,9 +91,11 @@ class SaveTarget:
                 return None
         for index in sorted([*root.glob("model.safetensors.index.json"), *root.glob("*/model.safetensors.index.json")]):
             try:
-                level = json.loads(index.read_text()).get("metadata", {}).get("quantization_level")
-                if level not in (None, "None", "null", ""):
-                    return int(level)
+                level = StoredQuantization.read(
+                    json.loads(index.read_text()).get("metadata", {}).get("quantization_level")
+                )
+                if level is not None:
+                    return level
             except (OSError, ValueError, TypeError, AttributeError):  # noqa: PERF203
                 continue
         return None
@@ -190,6 +202,7 @@ class SavedModelInfo:
         lora_sources: list[str],
         lora_files: list[str],
         lora_scales: list[float],
+        quantize_method: str | None = None,
     ) -> dict:
         upstream = UpstreamLocator.find(model_config_repo_id, model_path)
         is_builtin = model_path is None
@@ -205,6 +218,7 @@ class SavedModelInfo:
             "model_name": model_name,
             "base_model": None if is_builtin else key,
             "quantize": quantize,
+            **({} if quantize_method is None else {"quantize_method": quantize_method}),
             "size_gb": SavedModelInfo._size_gb(target),
             "upstream": None
             if upstream.repo_id is None and upstream.snapshot is None

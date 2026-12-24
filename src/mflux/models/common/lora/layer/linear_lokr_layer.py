@@ -4,19 +4,20 @@ import mlx.core as mx
 from mlx import nn
 
 from mflux.models.common.lora.layer.dense_weight import dense_weight
+from mflux.models.common.quantization.low_bit import RotatedQuantizedLinear
 
 
 class LoKrLinear(nn.Module):
     @staticmethod
     def from_linear(
-        linear: nn.Linear | nn.QuantizedLinear,
+        linear: nn.Linear | nn.QuantizedLinear | RotatedQuantizedLinear,
         lokr_w1: mx.array,
         lokr_w2: mx.array,
         dora_scale: mx.array | None = None,
         scale: float = 1.0,
     ):
         output_dims, input_dims = linear.weight.shape
-        if isinstance(linear, nn.QuantizedLinear):
+        if isinstance(linear, (nn.QuantizedLinear, RotatedQuantizedLinear)):
             input_dims = input_dims * 32 // linear.bits
 
         lokr_linear = LoKrLinear(
@@ -32,7 +33,7 @@ class LoKrLinear(nn.Module):
 
     def __init__(
         self,
-        linear: nn.Linear | nn.QuantizedLinear,
+        linear: nn.Linear | nn.QuantizedLinear | RotatedQuantizedLinear,
         output_dims: int,
         input_dims: int,
         lokr_w1: mx.array,

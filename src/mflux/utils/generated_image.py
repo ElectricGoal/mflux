@@ -7,6 +7,7 @@ import mlx.core as mx
 import PIL.Image
 
 from mflux.models.common.config import ModelConfig
+from mflux.models.common.quantization.low_bit import LowBitQuantizer
 from mflux.models.flux.variants.concept_attention.attention_data import ConceptHeatmap
 from mflux.utils.version_util import VersionUtil
 
@@ -280,6 +281,9 @@ class GeneratedImage:
         if metadata.keys() & self.generation_parameters.keys():
             raise ValueError("Model-specific generation parameters cannot override standard metadata fields.")
         metadata.update(self.generation_parameters)
+        if LowBitQuantizer.cli_method is not None:
+            # For a model that does not record its method itself. --config-from-metadata replays it.
+            metadata.setdefault("quantize_method", LowBitQuantizer.cli_method)
 
         # If we have initial metadata from a source image, merge it
         if self.init_metadata and (old_exif := self.init_metadata.get("exif")):

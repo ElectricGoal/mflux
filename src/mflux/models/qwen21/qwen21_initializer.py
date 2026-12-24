@@ -8,6 +8,7 @@ from mflux.callbacks.callback_registry import CallbackRegistry
 from mflux.models.common.compute_precision import ComputePrecision
 from mflux.models.common.config import ModelConfig
 from mflux.models.common.lora.mapping.lora_loader import LoRALoader
+from mflux.models.common.quantization.low_bit import LowBitQuantizer
 from mflux.models.common.resolution.path_resolution import PathResolution
 from mflux.models.common.resolution.prequantized_resolution import PrequantizedResolution
 from mflux.models.common.ssd_stream.streamer import Streamer
@@ -38,6 +39,7 @@ class Qwen21Initializer:
         compute_precision: mx.Dtype | None = None,
         small_text_encoder: bool = False,
         ssd_stream: bool = False,
+        quantize_method: str | None = None,
     ) -> None:
         precision = ComputePrecision(compute_precision)
         # MFLUX_QWEN21_W8A8 errors (missing file, quantize or LoRAs) need no download to detect.
@@ -46,8 +48,14 @@ class Qwen21Initializer:
         w8a8_file = Qwen21W8A8.validate(quantize, lora_paths)
         if ssd_stream:
             Qwen21Initializer._check_ssd_stream(quantize, lora_paths, bake_lora, w8a8_file)
+        LowBitQuantizer.validate(quantize_method, quantize)
         path = PrequantizedResolution.weights_root(
-            model_config, model_path, quantize, has_loras=bool(lora_paths), bake_lora=bake_lora
+            model_config,
+            model_path,
+            quantize,
+            has_loras=bool(lora_paths),
+            bake_lora=bake_lora,
+            quantize_method=quantize_method,
         )
         Qwen21Initializer.init_config(model, model_config)
         model.small_text_encoder = small_text_encoder
@@ -63,7 +71,12 @@ class Qwen21Initializer:
         Qwen21Initializer._init_models(model)
         # MFLUX_QWEN21_W8A8: the DiT comes from an int8_convrot file, the rest from the checkpoint.
         definition, w8a8 = Qwen21W8A8.prepare(model, definition, quantize, lora_paths)
-        Qwen21Initializer.load_components(model, root, definition, quantize, validate=True)
+        Qwen21Initializer.load_components(
+            model, root, definition, quantize, validate=True, quantize_method=quantize_method
+        )
+        if model.quantize_method is not None:
+            # The search of a layer needs its source weights, so it runs now, one layer at a time.
+            LowBitQuantizer.evaluate(model.transformer)
         if w8a8 is not None:
             Qwen21W8A8.load(model.transformer, w8a8)
         Qwen21Initializer.apply_lora(model, lora_paths, lora_scales, bake_lora)
@@ -75,9 +88,18 @@ class Qwen21Initializer:
             Qwen21Initializer._apply_ssd_stream(model, root)
 
     @staticmethod
-    def load_components(model, root: Path, weight_definition, quantize: int | None, *, validate: bool = False) -> None:
+    def load_components(
+        model,
+        root: Path,
+        weight_definition,
+        quantize: int | None,
+        *,
+        validate: bool = False,
+        quantize_method: str | None = None,
+    ) -> None:
         # Load and check one component at a time; the parameters stay lazy (see the end of the loop).
         model.bits = None
+        model.quantize_method = None
         for component in weight_definition.get_components():
             module = getattr(model, component.model_attr or component.name)
             weights = WeightLoader.load_single_local(component, root)
@@ -98,11 +120,16 @@ class Qwen21Initializer:
                 weights.components[component.name] = tree_unflatten(list(supplied.items()))
             if validate and weights.meta_data.quantization_level is None:
                 Qwen21Initializer._validate_weights(component.name, module, supplied, weight_definition)
+            methods = None
+            if component.name == "transformer":
+                model.quantize_method = LowBitQuantizer.applicable(quantize_method, weights)
+                methods = None if model.quantize_method is None else {"transformer": model.quantize_method}
             bits = WeightApplier.apply_and_quantize(
                 weights=weights,
                 models={component.name: module},
                 quantize_arg=quantize,
                 weight_definition=weight_definition,
+                quantize_methods=methods,
             )
             if bits is not None:
                 if model.bits is not None and model.bits != bits:

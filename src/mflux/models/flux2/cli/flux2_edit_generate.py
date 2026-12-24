@@ -86,6 +86,7 @@ class Flux2EditCommand:
         model = Flux2KleinEdit(
             model_config=Flux2EditCommand.validate(args),
             quantize=args.quantize,
+            quantize_method=args.quantize_method,
             model_path=args.model_path,
             compute_precision=ComputePrecision.dtype_for(args.compute_precision),
             small_text_encoder=args.small_text_encoder,

@@ -3,6 +3,7 @@ from mlx import nn
 
 from mflux.models.common.config.config import Config
 from mflux.models.common.config.model_config import ModelConfig
+from mflux.models.common.quantization.low_bit import LowBitQuantizer
 from mflux.models.common.step_cache.step_cache import StepCache
 from mflux.models.common.weights.saving.model_saver import ModelSaver
 from mflux.models.common_models.qwen3_5 import Qwen35TextModel
@@ -130,6 +131,7 @@ class MOSSImage(nn.Module):
             raise ValueError("A model loaded with ssd_stream=True cannot be saved. Load it without --ssd-stream.")
         # The weights load lazily. Read them all first: a save over the checkpoint they come from
         # would otherwise truncate a shard before reading it.
+        LowBitQuantizer.evaluate_pending()
         mx.eval(self.parameters())
         ModelSaver.save_model(
             model=self,

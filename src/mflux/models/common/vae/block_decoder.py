@@ -1,3 +1,6 @@
+from functools import cache
+from typing import Callable
+
 import mlx.core as mx
 from mlx import nn
 
@@ -67,7 +70,7 @@ class VAEBlockDecoder:
             residual = x[:, r0:r1]
             if block.conv_shortcut is not None:
                 residual = nn.Conv2d.__call__(block.conv_shortcut, residual)
-            return VAEBlockDecoder._conv3x3_rows(block.conv2, source, r0, r1, height) + residual
+            return VAEBlockDecoder._conv3x3_rows(block.conv2, source, r0, r1, height, residual)
 
         return VAEBlockDecoder._map_rows(h, block.norm2, conv2_with_residual, strips, norm_fp32)
 
@@ -130,12 +133,15 @@ class VAEBlockDecoder:
         return VAEBlockDecoder._joined(parts)
 
     @staticmethod
-    def _conv3x3_rows(conv: nn.Conv2d, source, r0: int, r1: int, height: int) -> mx.array:
+    def _conv3x3_rows(
+        conv: nn.Conv2d, source, r0: int, r1: int, height: int, residual: mx.array | None = None
+    ) -> mx.array:
         # One halo row above and below the strip. Zero padding exists only at the image edges.
         VAEBlockDecoder._check_conv3x3(conv)
         a, b = max(r0 - 1, 0), min(r1 + 1, height)
         rows = mx.pad(source(a, b), ((0, 0), (1 if r0 == 0 else 0, 1 if r1 == height else 0), (1, 1), (0, 0)))
-        return mx.conv2d(rows, conv.weight) + conv.bias
+        out = mx.conv2d(rows, conv.weight)
+        return out + conv.bias if residual is None else VAEBlockDecoder._add_both(out, conv.bias, residual)
 
     @staticmethod
     def _check_conv3x3(conv: nn.Conv2d) -> None:
@@ -156,27 +162,43 @@ class VAEBlockDecoder:
 
         def strips():
             for r0 in range(0, height, VAEBlockDecoder.STRIP_ROWS):
-                rows = x[:, r0 : r0 + VAEBlockDecoder.STRIP_ROWS].astype(mx.float32)
-                yield rows.reshape(batch, -1, groups, channels // groups)
+                yield x[:, r0 : r0 + VAEBlockDecoder.STRIP_ROWS].reshape(batch, -1, groups, channels // groups)
 
         total = mx.zeros((batch, groups), dtype=mx.float32)
         for rows in strips():
-            total = VAEBlockDecoder._evaluated(total + rows.sum(axis=(1, 3)))
+            total = VAEBlockDecoder._evaluated(total + rows.astype(mx.float32).sum(axis=(1, 3)))
         mean = total / count
         squares = mx.zeros((batch, groups), dtype=mx.float32)
         for rows in strips():
-            diff = rows - mean[:, None, :, None]
-            squares = VAEBlockDecoder._evaluated(squares + (diff * diff).sum(axis=(1, 3)))
+            squares = VAEBlockDecoder._evaluated(squares + VAEBlockDecoder._squared_distances(rows, mean))
         return mean, mx.rsqrt(squares / count + norm.eps)
 
     @staticmethod
     def _stats_norm_silu(rows: mx.array, norm: nn.GroupNorm, mean: mx.array, inv_std: mx.array) -> mx.array:
-        batch, height, width, channels = rows.shape
-        groups = norm.num_groups
-        x = rows.astype(mx.float32).reshape(batch, height, width, groups, channels // groups)
-        x = (x - mean[:, None, None, :, None]) * inv_std[:, None, None, :, None]
-        x = x.reshape(batch, height, width, channels) * norm.weight + norm.bias
-        return nn.silu(x.astype(ModelConfig.precision))
+        # The statistics repeated for each channel, so that the operations below fuse into one pass over the rows.
+        per_group = rows.shape[3] // norm.num_groups
+        mean, inv_std = (mx.repeat(stat, per_group, axis=1)[:, None, None, :] for stat in (mean, inv_std))
+        return VAEBlockDecoder._norm_silu(ModelConfig.precision)(rows, mean, inv_std, norm.weight, norm.bias)
+
+    @staticmethod
+    @cache
+    def _norm_silu(dtype: mx.Dtype) -> Callable[..., mx.array]:
+        def norm_silu(rows, mean, inv_std, weight, bias):
+            x = (rows.astype(mx.float32) - mean) * inv_std * weight + bias
+            return nn.silu(x.astype(dtype))
+
+        return mx.compile(norm_silu)
+
+    @staticmethod
+    @mx.compile
+    def _squared_distances(rows: mx.array, mean: mx.array) -> mx.array:
+        diff = rows.astype(mx.float32) - mean[:, None, :, None]
+        return (diff * diff).sum(axis=(1, 3))
+
+    @staticmethod
+    @mx.compile
+    def _add_both(x: mx.array, first: mx.array, second: mx.array) -> mx.array:
+        return x + first + second
 
     @staticmethod
     def _module_norm(norm: nn.GroupNorm, x: mx.array, norm_fp32: bool) -> mx.array:

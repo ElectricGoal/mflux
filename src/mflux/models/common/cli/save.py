@@ -177,6 +177,7 @@ def _main():
     # 1. Determine model class based on the registry entry the model name resolves to
     key = SaveDispatch.resolve_registry_key(parser, args.model, args.base_model)
     model_class = MODEL_CLASSES[key]
+    accepted = inspect.signature(model_class).parameters
 
     if key == "ideogram-4-fp8":
         model_config = Ideogram4WeightDefinition.resolve_inference_config(
@@ -192,11 +193,14 @@ def _main():
     # Find and check the target folder and the alias name before the load, so a problem
     # stops the command in seconds, not after the quantize.
     # The bit width the save writes: a pre-quantized local model keeps its stored width.
-    quantize, _ = QuantizationResolution.resolve(
-        stored=SaveTarget.stored_quantization(model_path), requested=args.quantize
-    )
+    stored_quantize = SaveTarget.stored_quantization(model_path)
+    if args.quantize_method is not None and stored_quantize is not None:
+        parser.error(f"argument --quantize-method: {args.model} is already quantized at {stored_quantize}-bit.")
+    quantize, _ = QuantizationResolution.resolve(stored=stored_quantize, requested=args.quantize)
     try:
-        target = SaveTarget.resolve(args.path, key, model_path, quantize, bool(args.lora_paths))
+        target = SaveTarget.resolve(
+            args.path, key, model_path, quantize, bool(args.lora_paths), quantize_method=args.quantize_method
+        )
     except ValueError as error:
         parser.error(f"argument --path: {error}")
     if args.hf_symlink is not None:
@@ -212,7 +216,6 @@ def _main():
     # only safe for the flags a LoRA-capable class merely lacks: a class that takes no
     # adapter at all must say so rather than have the request quietly filtered away,
     # which is what baked an unmodified checkpoint for `--model boogu --lora ...`.
-    accepted = inspect.signature(model_class).parameters
     if args.lora_paths and "lora_paths" not in accepted:
         parser.error(f"argument --lora: mflux-save cannot apply LoRA weights to {key}; mflux has no LoRA support for that model.")  # fmt: skip
     lora_kwargs = {name: value for name, value in lora_init_kwargs_from_args(args).items() if name in accepted}
@@ -221,6 +224,9 @@ def _main():
             Iris.check_save(model_config, LoraResolution.resolve_paths(args.lora_paths), args.lora_scales)
         except ValueError as error:
             parser.error(f"argument --lora: {error}")
+    if args.quantize_method is not None and "quantize_method" in accepted:
+        # A model class without the argument gets the method from LowBitQuantizer.cli_method.
+        lora_kwargs["quantize_method"] = args.quantize_method
     model = model_class(
         quantize=args.quantize,
         **lora_kwargs,
@@ -240,6 +246,7 @@ def _main():
         lora_sources=list(args.lora_paths or []),
         lora_files=lora_files,
         lora_scales=LoraResolution.resolve_scales(args.lora_scales, len(lora_files)),
+        quantize_method=args.quantize_method,
     )
     print(f"Saved model: {target}")
 

@@ -7,6 +7,8 @@ from mflux.models.flux2.model.flux2_text_encoder.small_text_encoder import Flux2
 
 
 class Flux2PromptEncoder:
+    OUT_LAYERS = (9, 18, 27)
+
     @staticmethod
     def encode_prompt(
         prompt: str | list[str],
@@ -14,7 +16,7 @@ class Flux2PromptEncoder:
         text_encoder: Qwen3TextEncoder | Flux2SmallTextEncoder | Flux2PrunedTextEncoder,
         num_images_per_prompt: int = 1,
         max_sequence_length: int = 512,
-        text_encoder_out_layers: tuple[int, ...] = (9, 18, 27),
+        text_encoder_out_layers: tuple[int, ...] = OUT_LAYERS,
     ) -> tuple[mx.array, mx.array]:
         if isinstance(text_encoder, Flux2SmallTextEncoder):
             return Flux2PromptEncoder._encode_with_small_encoder(prompt, tokenizer, text_encoder, num_images_per_prompt)

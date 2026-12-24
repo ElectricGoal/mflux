@@ -13,6 +13,7 @@ from mflux.models.common.lora.layer.linear_lora_layer import LoRALinear
 from mflux.models.common.lora.mapping.lora_loader import LoRALoader
 from mflux.models.common.lora.mapping.lora_mapping import LoRATarget
 from mflux.models.common.lora.mapping.lora_saver import LoRASaver
+from mflux.models.common.quantization.low_bit import LowBitQuantizer
 from mflux.models.common.weights.loading.loaded_weights import LoadedWeights, MetaData
 from mflux.models.flux.flux_initializer import FluxInitializer
 from mflux.models.flux2.flux2_initializer import Flux2Initializer
@@ -121,7 +122,7 @@ def test_affine_codes_are_packed_the_way_mlx_unpacks_them(bits):
     weight = mx.random.normal((OUT, IN)) * 0.04
     scales, biases = _layout(weight, bits)
 
-    packed = LoRASaver._affine_codes(weight, scales, biases, group_size=GROUP, bits=bits)
+    packed = LowBitQuantizer.affine_codes(weight, scales, biases, group_size=GROUP, bits=bits)
 
     assert packed.dtype == mx.uint32 and packed.shape == (OUT, IN * bits // 32)
     ones = mx.ones(scales.shape, dtype=mx.float32)

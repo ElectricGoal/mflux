@@ -236,6 +236,31 @@ def test_native_hf_transformer_without_generated_buffers_loads(tmp_path, bits, d
     np.testing.assert_array_equal(TinyEdit.output(restored), TinyEdit.output(original))
 
 
+@pytest.mark.parametrize("method", ["clip", "rotate"])
+def test_a_quantize_method_keeps_the_shared_layers_at_8_bits(tmp_path, method):
+    class TransformerOnly:
+        get_components = staticmethod(lambda: [QwenImage21WeightDefinition.get_components()[1]])
+        # The rule of the text-to-image model, without the layers that are too narrow for a group at this toy size.
+        quantization_predicate = staticmethod(
+            lambda path, module: hasattr(module, "to_quantized") and module.weight.shape[-1] % 64 == 0
+        )
+
+    path = tmp_path / "transformer"
+    path.mkdir()
+    weights = dict(tree_flatten(TinyEdit.make().transformer.parameters()))
+    mx.save_safetensors(str(path / "diffusion_pytorch_model.safetensors"), weights)
+    restored = TinyEdit.make()
+
+    Qwen21Initializer.load_components(restored, tmp_path, TransformerOnly, 3, validate=True, quantize_method=method)
+
+    assert restored.quantize_method == method
+    layers = dict(tree_flatten(restored.transformer.leaf_modules(), is_leaf=nn.Module.is_module))
+    assert layers["modulation.layers.1"].bits == 8
+    assert layers["proj_out"].bits == 8
+    assert layers["transformer_blocks.0.attn.to_q"].bits == 3
+    assert np.isfinite(TinyEdit.output(restored)).all()
+
+
 @pytest.mark.parametrize("bits", [None, 8])
 def test_legacy_edit_export_loads_with_same_outputs(tmp_path, bits):
     original = TinyEdit.make(bits)

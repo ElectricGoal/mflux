@@ -11,6 +11,7 @@ from typing import Any
 
 from huggingface_hub.constants import HF_HUB_CACHE
 
+from mflux.models.common.quantization.low_bit import StoredQuantization
 from mflux.models.common.resolution.config_resolution import ConfigResolution
 from mflux.models.common.resolution.model_revisions import ModelRevisions
 from mflux.models.common.resolution.path_resolution import PathResolution
@@ -562,10 +563,8 @@ class ModelChecker:
         if not isinstance(metadata, dict) or not ModelChecker._is_mflux_metadata(metadata):
             return None
         level = metadata.get("quantization_level")
-        if level in (None, "None", "null", ""):
-            return None
         try:
-            int(level)
+            StoredQuantization.read(level)
         except (TypeError, ValueError):
             return f"Invalid quantization_level {level!r} in {label}."
         return None

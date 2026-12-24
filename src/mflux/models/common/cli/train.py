@@ -1,8 +1,12 @@
 from mflux.cli.parser.parsers import CommandLineParser
+from mflux.models.common.quantization.low_bit import LowBitQuantizer
 from mflux.models.common.resolution.prequantized_resolution import PrequantizedResolution
 from mflux.models.common.training.runner import TrainingRunner
 from mflux.models.common.training.state.training_spec import TrainingSpec
 from mflux.utils.exceptions import StopTrainingException
+
+# The runtime warning and the mflux-capabilities dump both read it.
+IGNORED_OPTIONS = {"--quantize-method": "mflux-train reads the quantization from the training config."}
 
 
 def main():
@@ -18,6 +22,8 @@ def _main():
     parser.add_model_arguments(require_model_arg=False)
     parser.add_training_arguments()
     args = parser.parse_args()
+    CommandLineParser.warn_ignored_options(IGNORED_OPTIONS)
+    LowBitQuantizer.cli_method = None
 
     config_path = args.config
     resume_path = args.resume

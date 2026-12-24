@@ -1,17 +1,19 @@
 from abc import ABC, abstractmethod
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 import mlx.core as mx
 import numpy as np
 from PIL import Image
-from transformers import PreTrainedTokenizer
 
 from mflux.models.common.tokenizer.tokenizer_output import TokenizerOutput
+
+if TYPE_CHECKING:
+    from transformers import PreTrainedTokenizer
 
 
 @runtime_checkable
 class Tokenizer(Protocol):
-    tokenizer: PreTrainedTokenizer
+    tokenizer: "PreTrainedTokenizer"
 
     def tokenize(
         self,
@@ -23,7 +25,7 @@ class Tokenizer(Protocol):
 
 
 class BaseTokenizer(ABC):
-    def __init__(self, tokenizer: PreTrainedTokenizer, max_length: int = 512):
+    def __init__(self, tokenizer: "PreTrainedTokenizer", max_length: int = 512):
         self.tokenizer = tokenizer
         self.max_length = max_length
 
@@ -40,7 +42,7 @@ class BaseTokenizer(ABC):
 class LanguageTokenizer(BaseTokenizer):
     def __init__(
         self,
-        tokenizer: PreTrainedTokenizer,
+        tokenizer: "PreTrainedTokenizer",
         max_length: int = 512,
         padding: str = "max_length",
         return_attention_mask: bool = True,
@@ -122,7 +124,7 @@ class LanguageTokenizer(BaseTokenizer):
 class VisionLanguageTokenizer(BaseTokenizer):
     def __init__(
         self,
-        tokenizer: PreTrainedTokenizer,
+        tokenizer: "PreTrainedTokenizer",
         processor,
         max_length: int = 1024,
         template: str | None = None,

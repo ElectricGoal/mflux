@@ -13,6 +13,7 @@ from mlx import nn
 from mflux.models.common.config.config import Config
 from mflux.models.common.config.model_config import ModelConfig
 from mflux.models.common.lora.layer.linear_lora_layer import LoRALinear
+from mflux.models.common.quantization.low_bit import RotatedQuantizedLinear
 from mflux.models.common.training.adapters.base import TrainingAdapter
 from mflux.models.common.training.lora.path_util import expand_module_paths_from_targets, get_at_path, set_at_path
 from mflux.models.common.training.state.training_spec import TrainingSpec
@@ -243,7 +244,7 @@ class Flux3TrainingAdapter(TrainingAdapter):
             base_key = key.removesuffix(".lora_A.weight")
             module_path = Flux3TrainingAdapter._mlx_path(base_key.removeprefix(Flux3TrainingAdapter.KEY_PREFIX))
             linear = get_at_path(self._flux3.transformer, module_path)
-            if not isinstance(linear, (nn.Linear, nn.QuantizedLinear)):
+            if not isinstance(linear, (nn.Linear, nn.QuantizedLinear, RotatedQuantizedLinear)):
                 raise ValueError(f"Cannot resume the LoRA at {module_path}: found {type(linear).__name__}")
             up = weights[f"{base_key}.lora_B.weight"]
             if module_path in Flux3TrainingAdapter.SWAPPED_UP:

@@ -63,6 +63,48 @@ image.save("dog.png")
 ```
 </details>
 
+### Better 3-bit quantization
+
+`--quantize-method` changes how `-q N` quantizes the transformer (or the UNet and the ControlNet) of a model. It is off by default. Every command that has `-q` takes it, `mflux-save` included, except the three that load no image model (`mflux-save-depth`, `mflux-inspire-fibo`, `mflux-refine-fibo`). `mflux-train` ignores it: it reads the quantization from the training config. The Qwen-Image-2.1 ControlNet keeps the standard quantization: the method applies to its base transformer only. The numbers below are for FLUX.2 klein 4B. The methods were also run on Qwen-Image-2.1-Turbo, Kandinsky ImageSR 2.0, Z-Image-Turbo with its ControlNet, and FLUX 3 Image Klein (one edit); they are not tested on the other models.
+
+- `rotate` rotates the weights before it quantizes them, and searches the scale of each weight group. The layer applies the same rotation to its input. A layer whose input width is not a multiple of 256 gets `clip`.
+- `clip` only searches the scale of each weight group. It has no cost per step, and the file is an ordinary quantized model with ordinary layers.
+- Both keep the few layers outside the transformer blocks (the embedders, the shared modulation, the output layers) at 8 bits. Every block depends on them. On klein 4B they are 5% of the weights, so a 3-bit transformer grows by 0.12 GB (7%).
+
+```sh
+mflux-save --model flux2-klein-4b -q 3 --quantize-method rotate --path ./klein-4b-q3-rotate
+mflux-generate-flux2 --model ./klein-4b-q3-rotate --base-model flux2-klein-4b --prompt "A red fox in frosty grass"
+```
+
+Measured on FLUX.2 klein 4B (Apple M4, 512×512, 4 steps, 8 prompts × 2 seeds, text encoder and VAE in bf16). The output error is the relative error of the transformer output against bf16 on the same inputs, as a mean over the 4 steps. PSNR compares the images with the bf16 images:
+
+| transformer | weights | s/step | output error | PSNR |
+|---|---:|---:|---:|---:|
+| `-q 3` | 1.70 GB | 3.31 | 0.423 | 15.2 dB |
+| `-q 3 --quantize-method clip` | 1.82 GB | 3.31 | 0.324 | 16.9 dB |
+| `-q 3 --quantize-method rotate` | 1.82 GB | 3.36 | 0.308 | 16.9 dB |
+| `-q 4` | 2.18 GB | 3.31 | 0.212 | 19.8 dB |
+| `-q 4 --quantize-method rotate` | 2.28 GB | 3.36 | 0.172 | 20.0 dB |
+
+Both methods had a lower output error than `-q 3` on all 16 samples, and a higher PSNR on 14 of them. If `-q 4` fits in memory, use it: it is closer to bf16 than any 3-bit method. At 4 bits `rotate` lowers the output error too, but the images were not measurably closer.
+
+- The search takes about 4 seconds each time klein 4B loads. Save the model with `mflux-save` to do it once.
+- It needs the upstream weights, so it never uses the `mflux-community` repos. It has no effect on a model that is already quantized.
+- An mflux version without this option cannot load a `rotate` model, and stops with an error.
+- LoRAs work with both methods. Without the unquantized weights (a saved model), a baked LoRA turns its layers into ordinary 8-bit layers, as for any 3-bit model.
+
+<details>
+<summary>Python API</summary>
+
+```python
+from mflux.models.flux2 import Flux2Klein
+
+model = Flux2Klein(quantize=3, quantize_method="rotate")
+image = model.generate_image(seed=42, prompt="A red fox in frosty grass", num_inference_steps=4)
+image.save("fox.png")
+```
+</details>
+
 ### Saving a quantized model
 
 ```sh
@@ -136,7 +178,7 @@ mflux-save --model z-image-turbo --quantize 8 --hf-symlink me
 # Saved model: /Volumes/T7/mflux-models/Z-Image-Turbo-mflux-q8
 ```
 
-The name is `<repo name>-mflux-<q3|q4|q5|q6|q8|bf16|fp8>`, with the repo name in its own case. `bf16` and `fp8` mark a save without `--quantize`. A save with LoRAs adds `-lora01`, `-lora02` and so on. If the folder exists, the command stops before it loads weights. `--path` always wins over `MFLUX_MODELS_DIR`. The folder in `MFLUX_MODELS_DIR` must exist.
+The name is `<repo name>-mflux-<q3|q4|q5|q6|q8|bf16|fp8>`, with the repo name in its own case. `bf16` and `fp8` mark a save without `--quantize`. A save with `--quantize-method` adds `-clip` or `-rotate`. A save with LoRAs adds `-lora01`, `-lora02` and so on. If the folder exists, the command stops before it loads weights. `--path` always wins over `MFLUX_MODELS_DIR`. The folder in `MFLUX_MODELS_DIR` must exist.
 
 #### mflux_model.json
 

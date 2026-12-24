@@ -11,6 +11,7 @@ from mflux.models.common.compute_precision import ComputePrecision
 from mflux.models.common.config import ModelConfig
 from mflux.models.common.lora.mapping.lora_loader import LoRALoader
 from mflux.models.common.prompt_cache import PromptCache
+from mflux.models.common.quantization.low_bit import LowBitQuantizer
 from mflux.models.common.resolution.prequantized_resolution import PrequantizedResolution
 from mflux.models.common.tokenizer import TokenizerLoader
 from mflux.models.common.weights.loading.loaded_weights import LoadedWeights, MetaData
@@ -67,6 +68,7 @@ class AnimaInitializer:
             dense_weights=weights.dense_component("transformer"),
         )
         del weights
+        LowBitQuantizer.evaluate_pending()
         mx.eval(model.parameters())
         mx.clear_cache()
         model.compute_precision = precision

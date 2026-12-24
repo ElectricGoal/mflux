@@ -10,6 +10,7 @@ from mlx import nn
 
 from mflux.cli.capabilities import describe_command
 from mflux.models.common.compute_precision import ComputePrecision
+from mflux.models.common.config import ModelConfig
 from mflux.models.common.vae.block_decoder import VAEBlockDecoder
 from mflux.models.common.vae.tiling_config import TilingConfig
 from mflux.models.flux2.model.flux2_vae.vae import Flux2VAE
@@ -274,3 +275,37 @@ def test_a_recorded_value_that_is_not_a_boolean_stops_the_replay(monkeypatch, tm
         flux3_generate.build_parser().parse_args()
     assert exit_info.value.code == 2
     assert "vae_full_precision in --config-from-metadata must be true or false" in capsys.readouterr().err
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize("dtype", [mx.float32, mx.bfloat16])
+def test_the_fused_strip_operations_round_like_separate_ones(dtype):
+    mx.random.seed(5)
+    channels, groups = 64, 32
+    norm = nn.GroupNorm(groups, channels, pytorch_compatible=True)
+    norm.weight, norm.bias = (mx.random.normal((channels,)).astype(dtype) for _ in range(2))
+    rows = (3 * mx.random.normal((2, 34, 48, channels))).astype(mx.bfloat16)
+    mean, inv_std = mx.random.normal((2, groups)), mx.random.uniform(0.2, 2.0, (2, groups))
+
+    x = rows.astype(mx.float32).reshape(2, 34, 48, groups, -1)
+    x = (x - mean[:, None, None, :, None]) * inv_std[:, None, None, :, None]
+    x = x.reshape(rows.shape) * norm.weight + norm.bias
+    assert mx.array_equal(
+        VAEBlockDecoder._stats_norm_silu(rows, norm, mean, inv_std), nn.silu(x.astype(ModelConfig.precision))
+    )
+
+    grouped = rows.reshape(2, -1, groups, channels // groups)
+    diff = grouped.astype(mx.float32) - mean[:, None, :, None]
+    assert mx.array_equal(VAEBlockDecoder._squared_distances(grouped, mean), (diff * diff).sum(axis=(1, 3)))
+
+    first, second = rows[:1], rows[1:]
+    assert mx.array_equal(VAEBlockDecoder._add_both(rows, first, second), (rows + first) + second)
+
+
+@pytest.mark.fast
+def test_the_strip_norm_follows_a_change_of_the_model_precision(monkeypatch):
+    norm = nn.GroupNorm(32, 64, pytorch_compatible=True)
+    arguments = (mx.ones((1, 2, 2, 64)), norm, mx.zeros((1, 32)), mx.ones((1, 32)))
+    assert VAEBlockDecoder._stats_norm_silu(*arguments).dtype == mx.bfloat16
+    monkeypatch.setattr(ModelConfig, "precision", mx.float32)
+    assert VAEBlockDecoder._stats_norm_silu(*arguments).dtype == mx.float32

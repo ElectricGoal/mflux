@@ -70,6 +70,7 @@ def main():
         compute_precision=ComputePrecision.dtype_for(args.compute_precision),
         small_text_encoder=args.small_text_encoder,
         ssd_stream=args.ssd_stream,
+        quantize_method=args.quantize_method,
         **lora_kwargs,
     )
     VAEDecodeOptions.apply(args, qwen)

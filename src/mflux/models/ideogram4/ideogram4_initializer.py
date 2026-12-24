@@ -8,6 +8,7 @@ from mflux.callbacks.callback_registry import CallbackRegistry
 from mflux.models.common.config import ModelConfig
 from mflux.models.common.lora.mapping.lora_loader import LoRALoader
 from mflux.models.common.lora.mapping.lora_saver import LoRASaver
+from mflux.models.common.quantization.low_bit import LowBitQuantizer
 from mflux.models.common.resolution.path_resolution import PathResolution
 from mflux.models.common.resolution.prequantized_resolution import PrequantizedResolution
 from mflux.models.common.tokenizer import TokenizerLoader
@@ -42,6 +43,7 @@ class Ideogram4Initializer:
         Ideogram4Initializer._init_models(model, root_path)
         Ideogram4Initializer._apply_weights(model, weights, quantize)
         del weights
+        LowBitQuantizer.evaluate_pending()
         mx.eval(model)
         mx.clear_cache()
         Ideogram4Initializer._apply_lora(model, lora_paths, lora_scales, bake_lora)

@@ -7,6 +7,7 @@ from mflux.models.common.config.config import Config
 from mflux.models.common.config.model_config import ModelConfig
 from mflux.models.common.latent_creator.latent_creator import LatentCreator
 from mflux.models.common.pid_decoder.pid_decoder import pid_decode_latents
+from mflux.models.common.quantization.low_bit import LowBitQuantizer
 from mflux.models.common.vae.vae_decode_options import VAEDecodeOptions
 from mflux.models.common.weights.saving.model_saver import ModelSaver
 from mflux.models.flux2.flux2_initializer import Flux2Initializer
@@ -43,6 +44,7 @@ class Flux2Klein(nn.Module):
         compute_precision: mx.Dtype | None = None,
         small_text_encoder: bool = False,
         small_decoder: bool = False,
+        quantize_method: str | None = None,
     ):
         super().__init__()
         Flux2Initializer.init(
@@ -56,6 +58,7 @@ class Flux2Klein(nn.Module):
             compute_precision=compute_precision,
             small_text_encoder=small_text_encoder,
             small_decoder=small_decoder,
+            quantize_method=quantize_method,
         )
 
     def generate_image(
@@ -319,6 +322,7 @@ class Flux2Klein(nn.Module):
 
     def _generation_parameters(self) -> dict:
         parameters = {
+            **LowBitQuantizer.generation_parameters(self),
             **self.compute_precision.generation_parameters(),
             **VAEDecodeOptions.generation_parameters(self),
         }

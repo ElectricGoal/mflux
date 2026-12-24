@@ -5,6 +5,7 @@ from mflux.models.common.lora.layer.dense_weight import dense_weight, is_fp8_lin
 from mflux.models.common.lora.layer.fused_linear_lora_layer import FusedLoRALinear
 from mflux.models.common.lora.layer.linear_lokr_layer import LoKrLinear
 from mflux.models.common.lora.layer.linear_lora_layer import LoRALinear
+from mflux.models.common.quantization.low_bit import LowBitQuantizer, RotatedQuantizedLinear
 
 
 class LoRASaver:
@@ -111,7 +112,7 @@ class LoRASaver:
 
     @staticmethod
     def _bake_lora_into_linear(
-        base_linear: nn.Linear | nn.QuantizedLinear,
+        base_linear: nn.Linear | nn.QuantizedLinear | RotatedQuantizedLinear,
         lora_layer: LoRALinear,
         path: str = "",
         upgraded: list[str] | None = None,
@@ -138,7 +139,7 @@ class LoRASaver:
 
     @staticmethod
     def _bake_lokr_into_linear(
-        base_linear: nn.Linear | nn.QuantizedLinear,
+        base_linear: nn.Linear | nn.QuantizedLinear | RotatedQuantizedLinear,
         lokr_layer: LoKrLinear,
         path: str = "",
         upgraded: list[str] | None = None,
@@ -168,25 +169,30 @@ class LoRASaver:
         # grid instead rounds away whatever part of the delta is under half a step: a
         # Z-Image LoRA at scale 0.5 came out at 80% of its strength on q8 (#814).
         # Returns None when that is not this layer's case, and the caller folds onto the grid.
-        if not isinstance(base_linear, nn.QuantizedLinear) or source is None:
+        if not isinstance(base_linear, (nn.QuantizedLinear, RotatedQuantizedLinear)) or source is None:
             return None
         if not all(isinstance(adapter, (LoRALinear, LoKrLinear)) for adapter in adapters):
             return None
         if source.ndim != 2 or not mx.issubdtype(source.dtype, mx.floating):
             return None
-        layout = {"group_size": base_linear.group_size, "bits": base_linear.bits, "mode": base_linear.mode}
         if source.shape[-1] % base_linear.group_size != 0:
             return None
+        layout = {"group_size": base_linear.group_size, "bits": base_linear.bits}
+        method = getattr(base_linear, "quantize_method", None)
+        if method is None:
+            layout["mode"] = base_linear.mode
         # The stored weight is this layer's origin only if it quantizes to the same codes, scales
         # and biases (the codes alone survive a rescale of the weight). A direct .diff patch, an
         # earlier bake or a loader that rewrites weights breaks that, and then the stored weight no
         # longer describes the layer.
-        requantized = mx.quantize(source, **layout)
-        stored = [
-            part
-            for part in (base_linear.weight, base_linear.scales, getattr(base_linear, "biases", None))
-            if part is not None
-        ]
+        stored = [part for part in LowBitQuantizer.parts(base_linear) if part is not None]
+        scales_dtype = stored[1].dtype
+        if method is None:
+            requantized = mx.quantize(source, **layout)
+        else:
+            requantized = LowBitQuantizer.parts(
+                LowBitQuantizer.quantize_linear(source, None, method, dtype=scales_dtype, **layout)
+            )
         if len(requantized) != len(stored):
             return None
         if any(again.shape != current.shape for again, current in zip(requantized, stored)):
@@ -212,8 +218,14 @@ class LoRASaver:
                 raise LoRASaver._shape_mismatch(at, merged.shape, delta.shape)
             merged = merged + delta.astype(mx.float32)
 
+        bias = getattr(base_linear, "bias", None)
         try:
-            folded = LoRASaver._quantize_dense(merged, getattr(base_linear, "bias", None), **layout)
+            if method is not None:
+                folded = LowBitQuantizer.quantize_linear(merged, bias, method, dtype=scales_dtype, **layout)
+                mx.eval(folded.parameters())
+                mx.clear_cache()
+                return folded
+            folded = LoRASaver._quantize_dense(merged, bias, **layout)
         except Exception as e:
             raise RuntimeError(f"Failed to bake a LoRA into {type(base_linear).__name__}{at}: {e}") from e
         # Quantizing a float32 weight gives float32 scales, and those would promote every
@@ -223,34 +235,11 @@ class LoRASaver:
         folded.scales = folded.scales.astype(base_linear.scales.dtype)
         if getattr(base_linear, "biases", None) is not None:
             folded.biases = folded.biases.astype(base_linear.biases.dtype)
-            folded.weight = LoRASaver._affine_codes(
+            folded.weight = LowBitQuantizer.affine_codes(
                 merged, folded.scales, folded.biases, group_size=layout["group_size"], bits=layout["bits"]
             )
         mx.eval(folded.parameters())
         return folded
-
-    @staticmethod
-    def _affine_codes(weight: mx.array, scales: mx.array, biases: mx.array, group_size: int, bits: int) -> mx.array:
-        # The affine codes of `weight` rounded against the given scales and biases, packed as
-        # mx.quantize packs them: one bitstream per row, lowest bits first.
-        rows, cols = weight.shape
-        groups = weight.astype(mx.float32).reshape(rows, cols // group_size, group_size)
-        steps = scales.astype(mx.float32)[..., None]
-        edges = biases.astype(mx.float32)[..., None]
-        codes = mx.clip(mx.round((groups - edges) / steps), 0, (1 << bits) - 1)
-        if 32 % bits == 0:
-            # 2, 4 and 8 bits: whole codes per 32-bit word.
-            per_word = 32 // bits
-            words = codes.astype(mx.uint32).reshape(rows, cols // per_word, per_word)
-            shifts = (mx.arange(per_word, dtype=mx.uint32) * bits)[None, None, :]
-            return mx.sum(mx.left_shift(words, shifts), axis=-1)
-        # 3, 5 and 6 bits: eight codes fill exactly `bits` bytes, so they are joined in a uint64
-        # and its low bytes kept.
-        joined = codes.astype(mx.uint64).reshape(rows, cols // 8, 8)
-        shifts = (mx.arange(8, dtype=mx.uint64) * bits)[None, None, :]
-        joined = mx.sum(mx.left_shift(joined, shifts), axis=-1)
-        packed = joined.view(mx.uint8).reshape(rows, cols // 8, 8)[:, :, :bits]
-        return packed.reshape(rows, cols * bits // 8).view(mx.uint32)
 
     @staticmethod
     def _quantize_dense(
@@ -273,7 +262,7 @@ class LoRASaver:
 
     @staticmethod
     def _bake_delta_into_linear(
-        base_linear: nn.Linear | nn.QuantizedLinear,
+        base_linear: nn.Linear | nn.QuantizedLinear | RotatedQuantizedLinear,
         delta: mx.array,
         path: str = "",
         upgraded: list[str] | None = None,
@@ -304,7 +293,7 @@ class LoRASaver:
                 compute_dtype = getattr(base_linear, "compute_dtype", mx.bfloat16)
                 return LoRASaver._quantize_dense(merged.astype(compute_dtype), bias, group_size=64, bits=8)
 
-            if isinstance(base_linear, nn.QuantizedLinear):
+            if isinstance(base_linear, (nn.QuantizedLinear, RotatedQuantizedLinear)):
                 if base_linear.bits < 8:
                     # A rank-r LoRA delta sits far below a sub-8-bit quantization step (a
                     # q4 group step measures ~10x a typical rank-32 delta), so requantizing
@@ -320,7 +309,8 @@ class LoRASaver:
                     bias,
                     group_size=base_linear.group_size,
                     bits=base_linear.bits,
-                    mode=base_linear.mode,
+                    # A rotated q8 layer becomes a stock one: merged is in the input basis.
+                    mode=getattr(base_linear, "mode", None),
                 )
 
             base_linear.weight = merged.astype(base_linear.weight.dtype)

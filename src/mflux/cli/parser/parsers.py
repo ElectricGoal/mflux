@@ -10,6 +10,7 @@ from pathlib import Path
 
 from mflux.cli.defaults import defaults as ui_defaults
 from mflux.models.common.compute_precision import ComputePrecision
+from mflux.models.common.quantization.low_bit import LowBitQuantizer
 from mflux.models.common.resolution.config_resolution import ConfigResolution
 from mflux.models.common.resolution.lora_resolution import LoraResolution
 from mflux.models.common.schedulers import SCHEDULER_REGISTRY
@@ -228,6 +229,7 @@ class CommandLineParser(argparse.ArgumentParser):
         self.add_argument("--base-model", type=str, required=False, metavar="MODEL", help="When using a third-party HuggingFace model or local path, explicitly name the built-in model it is based on (e.g. dev, schnell, qwen-image).")
         self.quantize_from_cli = True
         self.add_argument("--quantize",  "-q", type=quantize_value, default=None, metavar="{3,4,5,6,8,16,bf16,none}", help="Quantization level: 3, 4, 5, 6 or 8 bits, 16 or bf16 for unquantized weights. A built-in model loads the mflux-community repo of that level. none (or off, 0) loads the upstream weights unquantized. Without -q, the level comes from the Mac's memory.")
+        self.add_argument("--quantize-method", type=str, choices=LowBitQuantizer.METHODS, default=None, help="How -q N quantizes the transformer (or the UNet and the ControlNet) of the model; meant for -q 3. rotate rotates the weights and searches the scale of each weight group: the larger gain in most tests, about 2%% slower per step. clip is the search without the rotation: a steadier gain, no slowdown, and the saved file needs no newer mflux. Both keep the few layers outside the transformer blocks at 8 bits (about 7%% more memory at -q 3), load the upstream weights and take longer to load, so save the result with mflux-save. Default: off.")
 
     def add_compute_precision_arguments(self, help_text: str | None = None) -> None:
         default_help = "Run the inside of the attention and feed-forward layers in this precision; the residual stream, norms, text encoder and VAE keep the model's own. float16 helps most on GPUs with slow bfloat16 (Apple M1 and M2); the gain is small or zero on M4 and M5. The image changes slightly for the same seed. Default: off."
@@ -657,6 +659,16 @@ class CommandLineParser(argparse.ArgumentParser):
                 if not isinstance(recorded_precision, str) or recorded_precision not in ComputePrecision.CHOICES:
                     self.error(f"compute_precision in --config-from-conf: invalid choice {recorded_precision!r} (choose from {', '.join(sorted(ComputePrecision.CHOICES))})")  # fmt: off
                 namespace.compute_precision = recorded_precision
+            # The method goes with the bit width of the same run: a -q on the command line replaces both.
+            if (
+                hasattr(namespace, "quantize_method")
+                and prior_gen_metadata.get("quantize_method") is not None
+                and not self._option_was_provided("--quantize-method", "--quantize", "-q")
+            ):
+                recorded_method = prior_gen_metadata["quantize_method"]
+                if recorded_method not in LowBitQuantizer.METHODS:
+                    self.error(f"quantize_method in --config-from-conf: invalid choice {recorded_method!r} (choose from {', '.join(LowBitQuantizer.METHODS)})")  # fmt: off
+                namespace.quantize_method = recorded_method
             # Anima records its sampler (er_sde or euler) apart from the schedule, and --scheduler picks it.
             # Only those names: anything else would reach the scheduler lookup, which imports a dotted name.
             # Only on a command whose --scheduler takes them (its default is one), so an Anima sidecar given
@@ -930,5 +942,8 @@ class CommandLineParser(argparse.ArgumentParser):
             from mflux.models.common.resolution.prequantized_resolution import PrequantizedResolution
 
             namespace.quantize = PrequantizedResolution.from_cli(namespace.quantize)
+        if getattr(namespace, "quantize_method", None) is not None and namespace.quantize is None:
+            self.error("argument --quantize-method: needs a bit width, for example -q 3.")
+        LowBitQuantizer.cli_method = getattr(namespace, "quantize_method", None)
 
         return namespace

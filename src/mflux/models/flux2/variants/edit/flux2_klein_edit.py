@@ -5,6 +5,7 @@ from mlx import nn
 
 from mflux.models.common.config.config import Config
 from mflux.models.common.config.model_config import ModelConfig
+from mflux.models.common.quantization.low_bit import LowBitQuantizer
 from mflux.models.common.vae.vae_decode_options import VAEDecodeOptions
 from mflux.models.flux2.flux2_initializer import Flux2Initializer
 from mflux.models.flux2.model.flux2_text_encoder.pruned_text_encoder import Flux2PrunedTextEncoder
@@ -38,6 +39,7 @@ class Flux2KleinEdit(nn.Module):
         compute_precision: mx.Dtype | None = None,
         small_text_encoder: bool = False,
         small_decoder: bool = False,
+        quantize_method: str | None = None,
     ):
         super().__init__()
         Flux2Initializer.init(
@@ -51,6 +53,7 @@ class Flux2KleinEdit(nn.Module):
             compute_precision=compute_precision,
             small_text_encoder=small_text_encoder,
             small_decoder=small_decoder,
+            quantize_method=quantize_method,
         )
 
     def generate_image(
@@ -114,13 +117,13 @@ class Flux2KleinEdit(nn.Module):
             needs_negative_cache=negative_prompt_embeds is not None,
         )
 
-        # Encode the references before the loop, not inside step 1 (#1003).
-        if image_latents is not None:
-            mx.eval(image_latents)
-
         # 4. Denoising loop
         ctx = self.callbacks.start(seed=seed, prompt=prompt, config=config)
         ctx.before_loop(latents)
+        # Encode the references before the loop, not inside step 1 (#1003), and after the callback that frees the text
+        # encoder, so that the two are not in memory together.
+        if image_latents is not None:
+            mx.eval(image_latents)
         predict = self._predict(self.transformer)
         cached_predict = self._cached_predict(self.transformer) if cache_enabled else None
         for step_idx, t in enumerate(config.time_steps):
@@ -362,6 +365,7 @@ class Flux2KleinEdit(nn.Module):
 
     def _generation_parameters(self) -> dict:
         parameters = {
+            **LowBitQuantizer.generation_parameters(self),
             **self.compute_precision.generation_parameters(),
             **VAEDecodeOptions.generation_parameters(self),
         }
