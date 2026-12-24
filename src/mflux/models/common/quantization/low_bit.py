@@ -1,3 +1,4 @@
+import weakref
 from itertools import product
 from typing import TYPE_CHECKING
 
@@ -98,6 +99,8 @@ class LowBitQuantizer:
     # shortcut: one value for the process, like the -q request in PrequantizedResolution; give a model class its own
     # quantize_method argument when the Python API needs the method for it.
     cli_method: str | None = None
+    # The models whose layers quantize() left lazy and that evaluate() has not seen yet.
+    _pending: list[weakref.ref] = []
 
     # Each start clips the minimum and the maximum of a group to these shares, independently.
     _STARTS = tuple(product((1.0, 0.85, 0.7, 0.55), repeat=2))
@@ -150,16 +153,6 @@ class LowBitQuantizer:
         return {} if method is None else dict.fromkeys(denoisers, method)
 
     @staticmethod
-    def evaluate_denoisers(model) -> None:
-        # For a model that got its method from cli_method. The search of a layer is lazy, and a compiled denoiser
-        # would run it again on every step. A model with its own quantize_method has evaluated its layers.
-        if LowBitQuantizer.cli_method is None or getattr(model, "quantize_method", None) is not None:
-            return
-        for name, module in model.children().items() if isinstance(model, nn.Module) else ():
-            if LowBitQuantizer.is_denoiser(name) and isinstance(module, nn.Module):
-                LowBitQuantizer.evaluate(module)
-
-    @staticmethod
     def generation_parameters(model) -> dict:
         # The method changes the image, so a run that used one records it and --config-from-metadata replays it.
         method = getattr(model, "quantize_method", None)
@@ -180,6 +173,7 @@ class LowBitQuantizer:
 
         leaves = tree_map_with_path(convert, model.leaf_modules(), is_leaf=nn.Module.is_module)
         model.update_modules(leaves)
+        LowBitQuantizer._pending.append(weakref.ref(model))
 
     @staticmethod
     def quantize_layer(layer: nn.Module, method: str, group_size: int, bits: int) -> nn.Module:
@@ -221,11 +215,22 @@ class LowBitQuantizer:
         # Quantizes one layer at a time, so that the source weights of a few layers only are in memory. The next layers
         # are read while the GPU works. Without this, a compiled denoiser would hold the whole lazy graph and run it
         # again on every step.
+        pending = [reference() for reference in LowBitQuantizer._pending]
+        LowBitQuantizer._pending = [weakref.ref(m) for m in pending if m is not None and m is not model]
         layers = [layer.parameters() for _, layer in tree_flatten(model.leaf_modules(), is_leaf=nn.Module.is_module)]
         for index, parameters in enumerate(tqdm(layers, desc="Quantizing", unit="layer", disable=not progress)):
             mx.async_eval(layers[index + 1 : index + 1 + LowBitQuantizer._READ_AHEAD])
             mx.eval(parameters)
         mx.clear_cache()
+
+    @staticmethod
+    def evaluate_pending() -> None:
+        # Every generation starts with this call (CallbackRegistry.start), so a model whose loader did not call
+        # evaluate() gets it before the first step, from the command line and from Python.
+        for reference in LowBitQuantizer._pending[:]:
+            if (model := reference()) is not None:
+                LowBitQuantizer.evaluate(model)
+        LowBitQuantizer._pending.clear()
 
     @staticmethod
     def search(weight: mx.array, group_size: int, bits: int, dtype: mx.Dtype) -> tuple[mx.array, mx.array, mx.array]:

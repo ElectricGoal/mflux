@@ -175,7 +175,7 @@ class WeightApplier:
         # component is quantized as nn.quantize does it. It has no effect on weights that are stored quantized. The
         # caller runs LowBitQuantizer.evaluate() on such a component after it has dropped the loaded weights.
         # Without quantize_methods, the --quantize-method of the command applies to the denoiser components, and
-        # CallbackManager.register_callbacks runs the evaluate().
+        # the start of the first generation runs the evaluate() (LowBitQuantizer.evaluate_pending).
         stored_q = weights.meta_data.quantization_level
         components = {c.name: c for c in weight_definition.get_components()}
 

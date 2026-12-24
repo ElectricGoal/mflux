@@ -510,16 +510,15 @@ def test_every_command_with_q_takes_the_option_and_the_loader_gets_it(monkeypatc
     assert LowBitQuantizer.cli_method is None
 
 
-def test_the_command_method_is_searched_before_the_first_step(monkeypatch):
+def test_a_generation_starts_with_the_search_of_a_model_that_nobody_evaluated(monkeypatch):
+    from mflux.callbacks.callback_registry import CallbackRegistry
+
     evaluated = []
-    monkeypatch.setattr(LowBitQuantizer, "evaluate", staticmethod(evaluated.append))
-    model = nn.Module()
-    model.transformer, model.text_encoder = Tiny(), Tiny()
-    LowBitQuantizer.evaluate_denoisers(model)
-    assert evaluated == []
-    monkeypatch.setattr(LowBitQuantizer, "cli_method", "clip")
-    LowBitQuantizer.evaluate_denoisers(model)
-    assert evaluated == [model.transformer]
-    model.quantize_method = "clip"  # A model with its own argument has evaluated its layers.
-    LowBitQuantizer.evaluate_denoisers(model)
-    assert evaluated == [model.transformer]
+    real = LowBitQuantizer.evaluate
+    monkeypatch.setattr(LowBitQuantizer, "evaluate", staticmethod(lambda m: (evaluated.append(m), real(m, False))))
+    lazy, by_its_loader = (_applied({"transformer": _tiny_weights()}, 3, {"transformer": "clip"}) for _ in range(2))
+    real(by_its_loader["transformer"], False)
+    CallbackRegistry().start(seed=1, prompt="x", config=None)
+    assert evaluated == [lazy["transformer"]]
+    CallbackRegistry().start(seed=1, prompt="x", config=None)
+    assert evaluated == [lazy["transformer"]]
